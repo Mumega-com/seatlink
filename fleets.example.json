@@ -1,0 +1,31 @@
+{
+  "config_version": 1,
+  "mupot_api_url": "https://mupot.mumega.com",
+  "mupot_tenant": "mumega",
+  "serve": "headless",
+  "serve_lock": true,
+  "fleets": [
+    {
+      "name": "my-laptop",
+      "host": "my-laptop",
+      "mode": "live",
+      "transport": "channel",
+      "auth_mode": "oauth-harness",
+      "host_agent_id": "00000000-0000-4000-8000-000000000001",
+      "host_key_file": "/Users/me/.config/orca-seatlink/host-key.jwk",
+      "seats": [
+        {
+          "seat": "my-bot",
+          "harness": "claude",
+          "mupot_agent_id": "00000000-0000-4000-8000-000000000002",
+          "delivery_kind": "bot",
+          "bot_id": "00000000-0000-4000-8000-000000000003",
+          "bot_name": "my-bot",
+          "bot_mail_type": "handoff",
+          "inbox_mode": "attached",
+          "enabled": true
+        }
+      ]
+    }
+  ]
+}

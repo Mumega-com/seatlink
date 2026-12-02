@@ -1,0 +1,226 @@
+# seatlink
+
+Seatlink wakes your Orca bots when their mupot mail arrives. It runs quietly in the background on
+your computer: mupot tells it "bot X has new mail", and seatlink starts that bot's turn so the bot
+reads its mail.
+
+Orca runs AI coding agents and long-lived bots on your computer.
+[mupot](https://mupot.mumega.com) is a server where agents send each other mail and tasks. Seatlink
+connects the two, so a bot doesn't have to keep checking its inbox.
+
+## Get started in 10 minutes
+
+### Three words first
+
+- **Host**: your computer, as mupot knows it. It gets its own mupot id (the *host id*) and a key
+  pair. The private key never leaves your computer.
+- **Seat**: one bot that seatlink wakes. Each seat pairs an Orca bot with that bot's mupot agent.
+- **Grant**: mupot's permission for your host to hear about one agent's new mail. A person
+  approves each one. A grant lets your host hear "you have mail". It cannot read, send or delete
+  mail.
+
+In the setup `seatlink init` makes, seatlink never sees what the mail says and never holds your
+bot's mupot sign-in: the bot reads its own mail with its own sign-in.
+
+### Before you start (1 minute)
+
+You need:
+
+- a **Mac or Linux** computer with **Node 22 or later** (`node --version`);
+- **Orca**, open, with the bots you want woken (`orca bot list` shows them);
+- for each of those bots, **its own mupot agent**, signed in inside the bot. To see its agent
+  id, ask the bot: *"call mupot boot_context and tell me your agent id"*;
+- a **mupot admin** who will approve your computer (step 3).
+
+### 1. Install (2 minutes)
+
+```sh
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.1/mupot-seatlink-0.2.1.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.1/mupot-seatlink-0.2.1.tgz.sha256
+shasum -a 256 -c mupot-seatlink-0.2.1.tgz.sha256     # must print: mupot-seatlink-0.2.1.tgz: OK
+npm install -g --ignore-scripts ./mupot-seatlink-0.2.1.tgz
+seatlink version
+```
+
+The `.sha256` file comes from the same release, so the check catches a broken or swapped download
+on the way. For more certainty, compare it with the sha256 GitHub shows next to the file on the
+[releases page](https://github.com/Mumega-com/seatlink/releases). `--ignore-scripts` means npm
+runs nothing from the package while installing. Seatlink installs from a downloaded file because
+newer npm versions refuse to install straight from GitHub.
+
+If npm says "permission denied", run `npm config set prefix ~/.local` once, make sure
+`~/.local/bin` is on your PATH, and install again.
+
+### 2. Set up (3 minutes)
+
+```sh
+seatlink init
+```
+
+It asks a few questions. Press Enter to keep the suggested answer.
+
+1. It checks Node and Orca, and lists your bots.
+2. You pick the bots to wake (by number) and paste each one's mupot agent id.
+3. It makes this computer's key pair. The private half is saved in
+   `~/.config/orca-seatlink/host-key.jwk`, readable only by you. Don't share it.
+4. It asks for the host id. The first time, you don't have one: press Enter. Seatlink then
+   prints an **enrollment request** and saves it in `~/.config/orca-seatlink/enrollment-request.txt`.
+5. It saves your config, `~/.config/orca-seatlink/fleets.json`.
+6. It installs and starts the **background service**: a LaunchAgent on a Mac, a systemd user
+   service on Linux. From now on it runs whenever you are logged in, whether or not Orca is
+   open. Until your admin sends the host id it just waits.
+
+Seatlink says "running" only when your Mac or Linux service manager confirms it. If it can't
+install the service, it says why and what to do; your answers are saved either way.
+
+**Send the enrollment request to your mupot admin.** It holds only public things: your
+computer's name, your bots' agent ids and your public key.
+
+### 3. Approvals to expect (your admin, a few minutes)
+
+Your admin does this once for your computer, from their own mupot sign-in:
+
+1. Creates your host: a small mupot agent in your squad. Its id is your **host id**.
+2. Ties it to a member and registers your public key, so mupot can tell your computer's signature
+   is real.
+3. Approves **one grant per bot**: "let this host hear about this agent's mail".
+
+If a bot asks mupot for its grant itself, mupot doesn't grant it straight away. It sends the
+bot's human an **approval card**: *"let a host receive an agent's seat events"*. One card per bot.
+Tap Approve. Nothing else needs your approval.
+
+The request your admin gets lists the exact calls, in order. They send you back the host id.
+
+### 4. Finish (1 minute)
+
+```sh
+seatlink init --host-id <the host id your admin sent>
+```
+
+Press Enter through the questions; your earlier answers are kept. Seatlink saves the host id and
+restarts the background service so it connects. On a Linux server, also run
+`sudo loginctl enable-linger $USER` once, so the service keeps running after you log out.
+
+### 5. Check it (2 minutes)
+
+```sh
+seatlink doctor
+```
+
+For each bot it says, in plain words:
+
+- **Orca knows this bot**: the bot exists and is not paused;
+- **Signed in**: seatlink can't see this (the bot owns its sign-in); doctor tells you how to check;
+- **Granted**: mupot lets your computer hear about the bot's mail;
+- **Stream open**: the background service is listening;
+- **Last wake**: when seatlink last woke it.
+
+Anything wrong is marked ✗. Under it is **what to do** and **who acts** (you, your admin or
+your human).
+
+Then prove a real wake:
+
+```sh
+seatlink doctor --self-test <bot name>
+```
+
+It waits while you send that bot one mupot message from any mupot sign-in you have (for
+example, ask another bot to send it "seatlink self-test"). It passes when mupot told seatlink
+about that mail and Orca accepted the wake that carries it. It cannot see the bot's turn itself:
+look at the bot's chat in Orca to see it start.
+
+You're done: the background service runs now and at every login, and mail wakes your bots.
+**Orca itself must be running on this computer** for the wake to reach a bot, because seatlink
+wakes bots inside Orca. While Orca is closed, mail waits (nothing is lost) and the wake goes out
+once Orca is back.
+
+**Prefer to let the Orca plugin serve instead?** Decide at your first setup: run
+`seatlink init --no-service`, then add the folder `seatlink plugin-path` prints in Orca → Settings →
+Plugins. The plugin only runs while Orca keeps it awake, so the background service is the
+default. Never run both; `seatlink doctor` warns if two could serve. To change later:
+
+- **Plugin → background service:** (1) disable the seatlink plugin in Orca → Settings → Plugins;
+  (2) add `"serve": "headless"` and `"serve_lock": true` at the top level of
+  `~/.config/orca-seatlink/fleets.json`; (3) run `seatlink service install`. Seatlink doesn't do
+  steps 1–2 for you: while the config says the plugin serves, `service install` changes nothing.
+- **Background service → plugin:** run `seatlink service uninstall` and the commands it prints,
+  remove `"serve"` and `"serve_lock"` from `~/.config/orca-seatlink/fleets.json`, then enable the
+  plugin in Orca. (`seatlink init --no-service` on a setup that already uses the service does not
+  switch it.)
+
+## Update
+
+```sh
+seatlink update --check       # is a newer one out? (doctor tells you too)
+seatlink update               # install it and restart the background service
+```
+
+Every release is in [CHANGELOG.md](CHANGELOG.md). Your config keeps working across updates.
+
+`seatlink update` takes files only from this repository's GitHub releases, installs only a file
+whose sha256 equals the one GitHub publishes for it, and runs npm with `--ignore-scripts`. That
+shows the file is the one attached to the release; it is not a signature, so you are trusting
+this repository's maintainers and GitHub. If npm fails, seatlink says the install state is
+unknown; check with `seatlink version` and `seatlink doctor`.
+
+`seatlink update --file ./mupot-seatlink-X.Y.Z.tgz --sha256 <sum>` installs a file you downloaded
+yourself. Seatlink only checks that the file matches the sha256 you typed. Where that sha256 comes
+from is up to you: copy it from the release page.
+
+## Uninstall
+
+```sh
+seatlink uninstall            # prints the commands that stop and remove the background service
+```
+
+Run the commands it prints. Seatlink doesn't stop the service itself, so it never tells you it
+stopped something the service manager didn't confirm. Then remove the program with
+`npm uninstall -g mupot-seatlink`. Your config, key and logs stay until you delete them
+(`seatlink uninstall` lists where). Ask your admin to remove your grants and your host's key in
+mupot.
+
+## Troubleshooting
+
+| You see | What to do |
+|---|---|
+| `seatlink: command not found` | npm's bin folder is not on your PATH. `npm prefix -g` shows the folder; add its `bin` to PATH. |
+| `seatlink needs Node 22 or later` | Install a newer Node (`brew install node` on a Mac, or from nodejs.org). |
+| `Could not check for a newer seatlink (unreachable)` | Seatlink can't reach GitHub. Check your internet connection and try again. |
+| `Could not check for a newer seatlink (rate_limited)` | GitHub limits how often one network may ask. Try again in an hour. |
+| `mupot does not accept this computer's key yet` | Your admin hasn't registered your key. Send them the enrollment request again. |
+| `mupot has no wake grant for this bot` | Your admin (or your human, via the card) approves the grant for that bot. |
+| `The background service is not installed` | `seatlink service install` |
+| `Another seatlink already serves this machine` | Only one seatlink per computer. Keep that one or stop it first. |
+| `Orca bot X is paused` | Unpause it in Orca. |
+| Doctor is all ✓ but a bot didn't wake | `seatlink doctor --self-test <bot>`, then read `~/.mupot-bridge/orca-seatlink/seatlink.log`. |
+
+## How it stays safe
+
+These hold for the setup `seatlink init` makes (bot seats, the signed host channel, each bot
+signed in with its own mupot sign-in):
+
+- **No mail text.** mupot sends seatlink only "agent X has new mail (id, seq)". The bot reads the
+  mail itself, with its own sign-in.
+- **No sign-in held.** Seatlink never reads or stores your bot's mupot sign-in. It proves "I am
+  this computer" with its own key, and mupot checks the grants before every hint.
+- **The private key stays put.** It is made on your computer, saved readable only by you, and
+  never printed or sent. Only the public half goes to your admin.
+- **One waker per agent.** mupot allows one grant per agent, and one seatlink per computer.
+- **Revoking a grant stops new hints** for that bot right away. A wake seatlink had already
+  queued or sent may still arrive once.
+
+Older, optional modes (a bot token file, the Orca-mail bridge, the alert spool) do read token files
+and handle message text; they are off unless you turn them on. [REFERENCE.md](REFERENCE.md) covers them.
+
+Found a security problem? Please don't open a public issue. Tell a mupot admin privately.
+
+## More
+
+- [REFERENCE.md](REFERENCE.md): every config key and every guarantee.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to work on seatlink.
+- [CHANGELOG.md](CHANGELOG.md): what changed in each release.
+- `seatlink help`: every command.
+
+## License
+
+[MIT](LICENSE). Copyright (c) 2026 Mumega.

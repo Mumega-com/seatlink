@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  TEMPLATE. Runs mupot-seatlink's run-headless.mjs as a per-user LaunchAgent, so Mupot mail
+  still wakes seats while Orca has stopped its idle plugin worker. See launchd/README.md.
+
+  Placeholders, replaced at install time (absolute paths only; launchd expands nothing):
+    __NODE__          node binary, Node 22 or later, e.g. the output of `mise which node`
+    __SEATLINK_DIR__  the mupot-seatlink checkout whose fleets.json Orca's plugin uses
+    __HOME__          your home directory
+
+  Holds no token, key or credential: seatlink reads its token and host key files at call time.
+  Load it only with fleets.json "serve": "launchd" (the plugin then never serves) and
+  "serve_lock": true (turns the startup guard on). Do not set
+  ORCA_SEATLINK_STATE here: the runner and the plugin share one state dir, and its serve.lock
+  startup guard refuses a second server.
+-->
+<plist version="1.0">
+<dict>
+  <key>Label</key>
+  <string>com.mumega.mupot-seatlink</string>
+
+  <key>ProgramArguments</key>
+  <array>
+    <string>__NODE__</string>
+    <string>__SEATLINK_DIR__/run-headless.mjs</string>
+  </array>
+  <key>WorkingDirectory</key>
+  <string>__SEATLINK_DIR__</string>
+
+  <key>EnvironmentVariables</key>
+  <dict>
+    <!-- seatlink finds the orca CLI at /opt/homebrew/bin/orca; /usr/bin:/bin for its bash wrapper. -->
+    <key>PATH</key>
+    <string>/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin</string>
+  </dict>
+
+  <!-- Start at login. Restart after a non-zero exit: a crash, or exit 75 when another live server
+       holds the serve lock (a startup guard, not a handover). ThrottleInterval spaces restarts out.
+       An exit 0 is not restarted: a clean stop (SIGTERM), or a node older than 22, which the
+       runner reports in the err log below instead of crash-looping. -->
+  <key>RunAtLoad</key>
+  <true/>
+  <key>KeepAlive</key>
+  <dict>
+    <key>SuccessfulExit</key>
+    <false/>
+  </dict>
+  <key>ThrottleInterval</key>
+  <integer>30</integer>
+
+  <!-- Every log line also goes to <state dir>/seatlink.log; this file catches stderr only. -->
+  <key>StandardOutPath</key>
+  <string>/dev/null</string>
+  <key>StandardErrorPath</key>
+  <string>__HOME__/Library/Logs/mupot-seatlink-headless.err.log</string>
+</dict>
+</plist>

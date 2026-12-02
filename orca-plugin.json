@@ -1,0 +1,16 @@
+{
+  "manifestVersion": 1,
+  "id": "mupot-seatlink",
+  "publisher": "mumega",
+  "name": "Mupot Seatlink",
+  "version": "0.2.1",
+  "description": "Event-driven Mupot inbox delivery for Orca seats. Mupot SSE in, Orca agent.status.changed gates injection. No interval poller.",
+  "engines": { "orca": ">=1.4.0" },
+  "pluginApi": 1,
+  "main": "main.mjs",
+  "contributes": {
+    "events": [{ "on": "agent.status.changed" }],
+    "commands": [{ "id": "status", "title": "Mupot Seatlink: status", "context": "global" }]
+  },
+  "capabilities": [{ "kind": "events:subscribe" }, { "kind": "notifications:show" }]
+}

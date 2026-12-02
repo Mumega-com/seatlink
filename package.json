@@ -1,0 +1,45 @@
+{
+  "name": "mupot-seatlink",
+  "version": "0.2.1",
+  "description": "Wakes your Orca bots when their mupot mail arrives. Installs the `seatlink` command.",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mumega-com/seatlink.git"
+  },
+  "homepage": "https://github.com/Mumega-com/seatlink#readme",
+  "engines": {
+    "node": ">=22"
+  },
+  "os": [
+    "darwin",
+    "linux"
+  ],
+  "bin": {
+    "seatlink": "cli/seatlink.mjs"
+  },
+  "files": [
+    "cli/",
+    "lib/",
+    "bin/",
+    "launchd/",
+    "systemd/",
+    "main.mjs",
+    "run-headless.mjs",
+    "orca-plugin.json",
+    "fleets.example.json",
+    "REFERENCE.md",
+    "CHANGELOG.md",
+    "CONTRIBUTING.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "test": "node scripts/test.mjs",
+    "release:check": "node scripts/release-check.mjs"
+  },
+  "bugs": {
+    "url": "https://github.com/Mumega-com/seatlink/issues"
+  }
+}

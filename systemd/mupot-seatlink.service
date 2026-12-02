@@ -1,0 +1,34 @@
+# TEMPLATE. Runs mupot-seatlink's run-headless.mjs as a systemd *user* service, so Mupot mail wakes
+# your Orca bots whether or not Orca's plugin worker is running. Rendered and installed by
+# `seatlink service install`; removed by `seatlink service uninstall`.
+#
+# Placeholders (absolute paths; filled in at install time):
+#   __NODE__          node binary, Node 22 or later
+#   __SEATLINK_DIR__  this package's orca-plugin/mupot-seatlink directory
+#   __CONFIG__        the fleets.json this service reads
+#   __PATH__          PATH for the service (must reach the `orca` CLI)
+#
+# Holds no token, key or credential: seatlink reads its host key file at call time.
+# The unit name differs from any hand-made unit (for example a hand-written orca-seatlink.service);
+# `seatlink service install` refuses while another seatlink server runs on this machine.
+
+[Unit]
+Description=Mupot seatlink (wakes Orca bots when their mupot mail arrives)
+Documentation=https://github.com/Mumega-com/seatlink
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=__SEATLINK_DIR__
+Environment="ORCA_SEATLINK_CONFIG=__CONFIG__"
+Environment="PATH=__PATH__"
+ExecStart="__NODE__" "__SEATLINK_DIR__/run-headless.mjs"
+# Restart after a crash, or exit 75 (another live seatlink holds the serve lock). An exit 0 is a
+# clean stop, or a node older than 22 (reported in the journal), and is not restarted.
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=true
+
+[Install]
+WantedBy=default.target

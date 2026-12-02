@@ -1,0 +1,7 @@
+# Each machine's own seatlink config. Never committed: it names hosts, paths and agent ids.
+# A checkout keeps its local copy here; an installed package uses ~/.config/orca-seatlink/.
+fleets.json
+fleets.json.*
+# Build and install leftovers
+node_modules/
+*.tgz

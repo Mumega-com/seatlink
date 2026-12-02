@@ -1,0 +1,456 @@
+# mupot-seatlink for Orca (`mumega.mupot-seatlink` 0.2.1)
+
+Wake an existing background Orca agent when Mupot mail arrives. The default is
+**Option B: harness OAuth for MCP, signed host channel for wake**. Seatlink never
+reads or stores the harness's OAuth access/refresh tokens. The agent's own MCP
+connector reads and handles its mail after Orca accepts the notice.
+
+> **New here?** Start with the [Get started guide](README.md): install with npm, set up with
+> `seatlink init`, check with `seatlink doctor`. This page is the deep reference: every config key
+> and every guarantee. Since 0.2.0 the config is looked up as `ORCA_SEATLINK_CONFIG`, then
+> `fleets.json` next to this file (a git checkout; no longer committed, see
+> [`fleets.example.json`](fleets.example.json)), then `~/.config/orca-seatlink/fleets.json`.
+
+## Why the plugin does not perform its own OAuth login
+
+Mupot's public discovery supports PKCE, registration and refresh, but its OAuth
+provider protects `/mcp` only. The inbox HTTP stream authenticates member-token
+bearers. A fresh OAuth login cannot authorize that stream. The consent-default
+PR does not by itself add an OAuth event subscription.
+
+The existing Orca plugin and CLI expose no harness connector-session proxy.
+Seatlink therefore uses the existing signed host event channel for wake while
+the harness retains its own OAuth session (the finding of an earlier investigation of
+mupot's OAuth provider).
+A direct Option A client needs an upstream OAuth event endpoint first.
+
+## Setting up a terminal seat by hand
+
+`seatlink init` sets up bot seats (the usual case). A seat that types into an Orca terminal instead
+is set up by hand:
+
+1. In that terminal's harness, sign in to mupot as the seat's agent (the harness owns the
+   sign-in) and check it with `boot_context`.
+2. Have your admin grant this host the agent (`seat_event_grant`), as for a bot.
+3. Bind the terminal: `orca terminal list --json` gives its handle, then
+   `node bin/fleet.mjs adopt FLEET --seat SEAT --terminal HANDLE`.
+4. Set the seat's `enabled` to `true` and its fleet's `mode` to `"live"`, then restart the
+   service (or reload the plugin).
+
+No secret belongs in these commands or in `fleets.json`.
+
+## Config and authentication
+
+A fleet's `auth_mode` is inherited by its seats; a seat can override it.
+
+| Mode | Transport | Credential owner |
+|---|---|---|
+| `oauth-harness` (default) | `channel` (default in this mode) | Harness owns OAuth; plugin uses only the registered host signing key for wake |
+| `bearer` (explicit, deprecated) | `sse` by default, or existing `channel` | Seatlink reads the configured `mupot_token_file` and checks its UUID with `boot_context` |
+
+Unknown modes/transports and `oauth-harness` + `sse` fail closed. An old token
+path alone never enables bearer use; in OAuth mode it is ignored. To migrate,
+remove that path after verifying harness OAuth and the host grant. A fleet that
+needs the old behaviour opts into `auth_mode: "bearer"` explicitly.
+
+Channel fleets require `mupot_tenant`, `host_agent_id` and `host_key_file`.
+The host key is an Ed25519 private JWK, outside repositories, mode 0600. It is
+not an agent bearer and does not grant MCP/inbox-body access. Tickets last up
+to 60 seconds, are single use, and are never logged. Reconnect signs a new
+request. Server grants decide which agents each host may hear.
+
+OAuth refresh remains entirely within the harness. Seatlink does not open
+harness credential files, issue `/token` requests, or store OAuth material in
+`state.json`, registry, cursors, receipts or logs. Revoking OAuth in Mupot cuts
+off that session's MCP access; **the separate host wake grant must also be
+revoked to stop hints**. A grant refusal never falls back to bearer auth.
+`native_wake: none` in a harness boot response is not rewritten by this plugin;
+Orca/channel receipts prove the external wake path separately.
+
+## Event and seat mapping
+
+The fleet config maps `mupot_agent_id` to a named seat. `node bin/fleet.mjs up` creates
+or `node bin/fleet.mjs adopt` binds its Orca terminal. `registry.json` stores the exact
+worktree plus stable `tabId:leafId`, never a title. Status events are accepted
+only for the mapped pane/worktree.
+
+One WebSocket per host carries metadata hints from Mupot's committed
+`message.created` events. Hints are bounded and coalesced. A notice waits while
+the seat is working, blocked or waiting; `done`, or one bounded idle probe when
+status is unknown, allows delivery. The plugin calls:
+
+```text
+orca terminal send --terminal HANDLE --text NOTICE --enter --wait-submit 15 --json
+```
+
+This uses Orca's runtime socket, so it reaches a background worktree. The
+plugin host's `terminal.sendText` only reaches the focused worktree.
+
+Bodies never enter prompts. Notices say which mail IDs/seqs arrived and tell
+the seat to read its own inbox, handle only its own mail, and use Mupot's task
+receipt tools for dispatches. Seatlink never consumes or acknowledges mail.
+
+Home (0.1.12, mupot bot threads PR C, #2538). Once one of an agent's chats calls
+`home_claim`, Mupot routes untargeted mail (no `target_seat`) through Home: only
+the chat holding Home consumes it, by passing `chat` + `home_lease` on `inbox`,
+`inbox_lease` and `inbox_ack`. A selector-less peek still sees that mail, so the
+wake (stream, fleet channel) fires as before. When a batch carries untargeted
+mail, the notice adds one line: how many are untargeted, and that with Home they
+are read as the Home chat (`home_claim { chat }`, then `chat` + `home_lease`),
+or as usual with no Home. Seatlink never reads the inbox, so it cannot see
+whether the agent has Home, and the line is conditional. A batch of only
+targeted mail gets exactly the old notice. Seatlink sends no `X-Mupot-Chat`: a
+selector declares a chat seat under the bot, and seatlink is not a chat.
+
+One UUID is served once per service. Fleets for other hosts are skipped. While
+Herdr seatlink runs, its UUIDs are forced to observe; an unreadable Herdr roster
+forces all seats to observe. The server independently fences legacy streams
+when a live host grant serves that UUID. A missing route, rejected key or grant
+stops the affected subscription, without fallback or retry storms.
+
+### Orca bot seats (`delivery_kind: "bot"`)
+
+An Orca **bot** (for example `helper`, home `~/.orca/bots/helper`) has no terminal to
+type into. A seat with `delivery_kind: "bot"` mails the bot through its Orca
+address instead:
+
+```text
+orca orchestration send --to bot:BOT_ID --type handoff --subject "Mupot mail for SEAT: N new message(s)" --body NOTICE --full --json
+```
+
+A `handoff` starts a real turn in the bot's Home Chat. Orca queues that turn,
+so the seat neither probes idle state nor reacts to `agent.status.changed`.
+The call runs from cwd `/` with Orca's pane/session variables removed and no
+`--from`, so the CLI can never infer the sender as an unrelated terminal.
+
+```json
+{ "seat": "helper-bot", "harness": "claude", "mupot_agent_id": "<uuid>",
+  "delivery_kind": "bot", "bot_id": "<orca bot id>", "bot_name": "helper",
+  "bot_mail_type": "handoff", "inbox_mode": "attached", "enabled": true }
+```
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `bot_id` | required | The id `orca bot list` prints (`bot:<id>`). |
+| `bot_mail_type` | `handoff` | `handoff` starts a turn. `status` may not wake the bot. `question` is also allowed. |
+| `bot_on` | none | Orca environment name (`--on`). Delivers to a bot on that remote server; see below. Requires `bot_name` (no `bot_id` fallback) and `bot_from`. |
+| `bot_from` | required with `bot_on` | `orca_session_id:<id>` of a chat on this host that receives replies. Not a terminal handle. Use a **dedicated, low-privilege chat**: the remote bot's replies land there, and the hints reach the remote bot attributed to the chat owner. |
+| `bot_chat` | Home Chat | A chat id from `orca bot chats` (`--chat`). |
+| `bot_debounce_ms` | `60000` | After a notice, more mail waits this long, then goes out as one notice. |
+| `inbox_mode` | `attached` | Only `attached` is accepted: the bot reads its own peek-only seat. |
+
+A burst of hints becomes **one** notice, and mail already notified is never
+announced twice. The notice lists seq range, message ids, sender slugs and
+request ids (reduced to plain tokens), never bodies. A refused or failed send
+keeps the mail pending and retries on a backoff from the debounce up to 15
+minutes. Sends never use `--retry-request` (no replay): after a timeout or
+ambiguous failure the cursor stays where it was (it advances only on confirmed
+success) and the next tick sends a fresh hint covering everything pending. A
+duplicate "you have mail" wake is possible by design; a lost one is not. A `notified` receipt carries `delivery_kind: "bot"`, `bot_id`,
+`message_id` and `request_id`. Seatlink never reads, consumes or acks the
+bot's inbox. `node bin/fleet.mjs up`/`adopt` skip bot seats.
+
+#### Remote bots (`bot_on`)
+
+A headless Orca server with no plugin service (for example `remote-cloud`)
+cannot run seatlink. Set `bot_on` and this host's seatlink mails the bot there
+with `--on <environment>`. The remote server only knows the bot by its own
+name, so the address is `bot:<bot_name>`. `bot_name` is required with
+`bot_on`; `bot_id` is local to the other server and never used. Checked against
+remote-cloud: `bot:<name>` resolves by the bot's name only, case-insensitively
+(`bot:REMOTE-CAPTAIN` reached `remote-captain`), and an unknown name is refused
+with `There is no bot named X on this computer (its bots: ...)`, with nothing
+delivered. Remote sends never use `--retry-request` (no replay): after a timeout or
+ambiguous error the cursor stays where it was and the next tick sends a fresh
+hint covering everything pending. A duplicate "you have mail" wake is possible
+by design; a lost one is not. Only the hint text crosses; no
+message bodies.
+
+`--on` refuses an anonymous caller ("needs a terminal or chat agent to receive
+the replies"), and a chat cannot be named with `--from`. So with `bot_on`,
+seatlink runs the send with `ORCA_AGENT_SESSION_ID` set to `bot_from`'s session
+id (no `--from`), and the bot's replies land in that chat. `bot_from` is
+required; without it nothing is sent. Use a chat session, never a terminal
+handle (it dies with the pane).
+
+If that chat is reset, sends fail with a sender error: the seat logs `DEGRADED`
+loudly, shows `degraded` in the status row, keeps mail pending and retries. To
+repoint: edit `bot_from` in `fleets.json` to the new chat's
+`orca_session_id:<id>` and restart the plugin.
+
+```json
+{ "seat": "remote-captain", "harness": "claude",
+  "mupot_agent_id": "5eed0004-0000-4000-8000-000000000004",
+  "delivery_kind": "bot", "bot_on": "remote-cloud", "bot_name": "remote-captain",
+  "bot_from": "orca_session_id:<chat session id>",
+  "bot_mail_type": "handoff", "inbox_mode": "attached", "enabled": true }
+```
+
+### Chat session seats (`delivery_kind: "mail"`)
+
+The same mail delivery reaches a structured agent chat that has no terminal
+(for example an interactive Codex chat). `mail_to` takes an Orca session
+address, and everything else matches bot seats:
+
+```json
+{ "seat": "my-chat", "harness": "codex", "mupot_agent_id": "<uuid>",
+  "delivery_kind": "mail", "mail_to": "orca_session_id:<session id>",
+  "mail_type": "handoff", "inbox_mode": "attached", "enabled": true }
+```
+
+`mail_type` and `mail_debounce_ms` work for both kinds. The `bot_*` spellings
+stay valid for bot seats. Only `orca_session_id:` and `bot:` addresses are
+accepted, never a terminal, run or group. A `handoff` to a chat session starts a turn there.
+
+**Sender.** Every mail is sent `--from mupot-seatlink`. Without an explicit
+sender, the CLI may attribute a mail to the only terminal on the host, so a hint
+would look like it came from that terminal and could wake it. A mail seat
+refuses to send without an explicit sender.
+
+## One seatlink per host (0.1.13)
+
+**Default since 0.2.1:** a first `seatlink init` writes `"serve": "headless"` and `"serve_lock": true`
+and installs the background service, so the plugin stands down. A first `seatlink init --no-service`
+leaves both keys out: the plugin serves. After that, nothing switches by itself: not an update, and
+not `init` (`init --no-service` on a headless config keeps it headless). To switch:
+
+- plugin → service: disable the plugin in Orca, add `"serve": "headless"` and `"serve_lock": true`
+  to the config yourself, then `seatlink service install`. While the config says the plugin serves,
+  `service install` refuses and changes nothing, because a running plugin only rereads the config
+  when Orca activates it again;
+- service → plugin: `seatlink service uninstall` and the commands it prints, remove `"serve"` and
+  `"serve_lock"` from the config, then enable the plugin.
+
+`seatlink doctor` fails when two wakers certainly exist (for example plugin mode plus a service
+seatlink installed, or two seatlink services), and never advises stopping the last one.
+
+**Service ownership.** Seatlink changes a service only when the file at its path carries the
+`seatlink-managed-by` line it writes (or there is no file) and the service manager positively
+reports the job not loaded, or loaded from that file. The check and the change are two steps:
+another process running as the same user could swap the file in between. Seatlink does not defend
+against code already running as you (it could edit the unit itself); other users can't, since the
+folders are yours.
+
+The plugin and `run-headless.mjs` serve the same seats from the same state dir, so a host runs
+exactly **one** of them, chosen by static config. With top-level `"serve": "launchd"` in
+`fleets.json` the plugin never serves (no lock, no polling) and the LaunchAgent is the only server.
+Without it the plugin serves as before.
+
+`<state dir>/serve.lock` (`lib/serve-lock.mjs`) is an **opt-in** startup guard against a second
+server: only top-level `"serve_lock": true` turns it on. The launchd docs tell Mac users to set it.
+By default (e.g. a server) there is no lock file, no mutex and no exit 75, exactly as 0.1.12.
+A server refuses to start while the lock is live: same boot id, pid alive, and the same pid start
+time as recorded (time-zone free), so a reused pid does not count. A live pid with no comparable
+start time counts as live. A dead lock is replaced at startup only, inside an `mkdir` recovery
+mutex that re-reads it first, and never between running servers. A mutex left by a killed starter
+is skipped once its owner is provably dead. Plugin activations are serialized: each owns its own
+lock, and a new one waits for the previous one to drain. The holder re-checks its lock every 15 s and before every
+seat send and flight call; a lock it cannot verify stops it (fail closed). A clean stop starts no new seat
+sends or flight ticks, drains in-flight ones (an accepted send still advances the cursor), then releases the lock.
+The headless Orca mail bridge and alert spool check the lock only when a pass starts. They are not
+fenced mid-pass or drained on stop (a known limit; see [`launchd/README.md`](launchd/README.md)).
+
+On macOS the LaunchAgent keeps mail waking seats while Orca has stopped its idle plugin worker.
+Template, switch-over and rollback: [`launchd/README.md`](launchd/README.md). Upgrade the plugin
+to 0.1.13 before loading it: older plugins ignore both `"serve"` and the lock.
+
+## State, commands and diagnostics
+
+`~/.mupot-bridge/orca-seatlink/` holds `registry.json`, `cursors.json`,
+`receipts.jsonl`, `seatlink.log` and the `serve.lock` startup guard. `ORCA_SEATLINK_STATE` changes this location.
+No OAuth credential store is created by this plugin.
+
+- `node bin/fleet.mjs list` — configured fleets/seats.
+- `node bin/fleet.mjs up FLEET [--seat S] [--resume] [--dry-run]` — start a fresh harness
+  (resume is opt-in). OAuth sign-in/binding is verified inside the harness.
+- `node bin/fleet.mjs adopt FLEET --seat S --terminal HANDLE [--force] [--dry-run]` —
+  bind an existing terminal; a live binding is not replaced without `--force`.
+- `node bin/fleet.mjs weld FLEET` — verify legacy bearer bindings; for OAuth, report
+  the manual harness check and delegated grant check, not a fabricated OAuth weld.
+- `node bin/fleet.mjs status FLEET` — terminal bindings and runtime state.
+
+Transport receipts are only `hinted`, `notified`, `observed`. `weld=grant`
+delegates authorization to Mupot; `channel=open` means an accepted subscription.
+Neither proves the harness's OAuth identity, mail consumption or task completion.
+`notified` records Orca acceptance; `turn_started` is recorded separately.
+
+## Reliability: retries, lost-pane alerts
+
+- **Legacy SSE streams never stop on a refusal.** HTTP 401/403, 5xx and network errors are retried
+  forever with exponential backoff (1s doubling to a 5 minute cap) and jitter. After 10 consecutive
+  auth refusals, or 30 minutes of them, one `ALERT` line is logged and retrying continues at the cap.
+- **A lost pane is NEVER replaced automatically.** Delivering to the wrong pane is worse than not
+  delivering, and nothing in the plugin rewrites `registry.json`'s tab/leaf (only the runtime `handle`
+  of the same pane is refreshed). When the registered pane is gone, present but disconnected, or the
+  inventory is empty/partial/unreadable: one deduped `ALERT`, nothing is sent, the mail stays pending,
+  the cursor does not move, and the look-up repeats at most once a minute. The operator repoints the
+  seat in `registry.json` (or relaunches it with the launcher). When the registered pane is writable
+  again, delivery resumes and the alert clears.
+- The token file is read once at stream start (not per reconnect, so the startup weld fence always
+  covers the token in use). A rotated token needs a seatlink restart; repeated 401s raise the ALERT,
+  which says so. A stream that closes within 5s of a 200 counts as a failure for backoff; a startup
+  weld 401/5xx/timeout is retried with the same backoff (each attempt re-runs `probeWeld`) instead of
+  stopping the seat.
+- **A seat with no open stream for 10 minutes** (`stream_down_alert_ms`; checked every
+  `stream_watch_ms`, default 60s) logs one `ALERT` line per outage.
+- Alerts are log-only unless `MUPOT_SEATLINK_ALERT_NOTIFY=1` is set in the service environment, in
+  which case each also goes once through the operator notifier script (below).
+
+### Machine-local files (config keys, 0.2.0)
+
+| Key (top level) | Default | Used for |
+|---|---|---|
+| `operator_notify_script` | `~/scripts/seatlink-notify.sh` | Pushes ALERT lines and operator warnings to a human. It gets the text as its one argument and must print `<its file name without .sh>: delivered, message_id <n>`; nothing else counts as delivered. |
+| `herdr_seats_file` | `~/.local/share/mupot-seatlink/bridge/seats.json` | The Herdr seatlink roster: while Herdr's seatlink runs, the agents it lists are forced to observe here. |
+
+A path may start with `~/`. The notify script runs only if it is your own regular file, not
+world-writable, and group-writable only through your own primary group (checked before every run); seatlink never guesses a script. With
+`herdr_seats_file` unset and its default missing, an older roster found by its folder shape is
+still used, and the log says once: `deprecated: using <path> because "herdr_seats_file" is not
+set`. A key that is not a path is refused: no roster is read (every seat stays in observe while
+Herdr runs), or no script runs (alerts stay log-only).
+
+## Tests
+
+```bash
+npm test        # = node --test over test/*.test.mjs with a throwaway ORCA_SEATLINK_STATE
+python3 test/kill-witness.py
+```
+
+Tests mock ticket endpoints and Orca. They cover the OAuth credential ownership
+boundary, explicit bearer opt-in, mapped wake, no token/body leakage, busy and
+worktree fences, grants/revocation, reconnect/ticket renewal, and refusal paths.
+They do **not** test Codex's OAuth refresh implementation; a real Mac harness
+refresh/consent/revocation check remains necessary for live proof.
+
+## Outbound bridges (all off by default)
+
+Run by `run-headless.mjs`. Tokens are read from their configured files at call time only.
+
+- **Orca mail bridge** (`orca_mail_bridge: true` on a fleet or seat; `orca_mail_interval_ms`, min 15000). Lists `orca orchestration inbox --terminal <handle>` read-only, oldest first with a per-seat cursor on Orca's `sequence`, at most 10 per pass. Each imported record uses mupot `send` kind `ack` with `request_id: orca:<orca msg id>` for replay-once without an automatic reply obligation. Text is labelled `[via orca, UNVERIFIED]`, fields flattened and bounded, body lines quoted; Orca dispatch payloads are skipped. All unconfirmed sends retain their source row; HTTP status, unknown tool errors and masked refusals cannot imply delivery. A confirmed stored id (including a named duplicate) is required to advance the contiguous known delivery frontier. Needs `mupot_token_file` (or `orca_mail_token_file`). Live fleets only; observe logs.
+- **Terminal state** (`status_report: true`; top-level `status_interval_ms`, clamped to >= 300000). Recorded LOCALLY in `<state dir>/terminal-state.json` as working | idle | exited, never sent to mupot: `presence_heartbeat` marks a module online whatever its state, so it cannot honestly say idle or exited. Exited only when the pane is found and disconnected.
+- **Alert spool** (top-level `alert_spool: { dir, to_agent, token_file, interval_ms }`). `dir` must be 0700 and owned by the service user. Accepted files are readable regular files owned by the service user or root. Writers finish `.name`, close it, then rename to `name`. Before reading, the bridge atomically claims a file in `.processing/<uuid>/<original-name>`. The UUID supplies a stable `spool:<uuid>` request id across failed sends, archive failures and restarts. Claims run before new producer files; successful sends store a private confirmed-delivery marker and archive only the claim directory to `sent/<uuid>`, leaving producer replacements queued. If archival fails, later passes retry the archive without resending the confirmed alert or consuming the send budget. Archive attempts are capped separately at 20 per pass. Ordinary unreadable producer files remain unclaimed. These private directories must be service-owned 0700 directories, never symlinks. An ack-kind message reads at most 4000 bytes and caps the final quoted text, header and truncation marker at 8000 characters. Skipped files are logged; failed claims stay queued.
+
+### Orca history prerequisite
+
+The inspected Orca build `0.1.0+17ab00fcbb7f` silently caps the CLI inbox limit at **100** and exposes no history pagination/export. Every full window logs a visible gap warning and, in live mode, posts one informational Mupot notice per seat/agent/version. The notice has a stable request id and body, so retries and restarts deduplicate. Failed notices retry on the next pass. Diagnostic state is kept in `<state dir>/orca-mail-history-gaps.json`; full-window results explicitly report `history_complete: false`.
+
+Available rows are imported oldest first across bounded passes. Older omitted history is not recovered, and even a drained window is not a claim of complete history. Full backfill remains a separately tracked Orca dependency; no private runtime RPC or direct database access is used as a workaround. The bridge stays off until its owner completes the independent gate and live delivery checks.
+
+
+### Retained mail, receipts and lower source rows
+
+Eligible visible mail is captured before outbound sends in private per-seat retry
+files beside the cursor: `<cursor basename>.<seat hash>.retry.json`, derived by
+`retryFileForSeat`. Captured formatted bodies and `orca:<id>` request IDs stay
+unchanged on retry. Three failures give a row a five-minute cooldown; later rows
+can still deliver. Every unconfirmed row, including one below the old cursor,
+stays in the queue until a named stored receipt is returned. Such a row holds
+further frontier advancement without stopping later sends. The cursor never
+rewinds and a cursor number alone never acknowledges a newly seen lower ID.
+
+Old cursors and late lower rows recover automatically: the bridge queues all
+unproven visible IDs and uses Mupot's stable send key to obtain a stored or named
+duplicate receipt. Previously bridged rows deduplicate only when the sender,
+request ID and body match their original record. This is a bounded replay of
+available source mail, not proof or recovery of unseen history. Lost original
+bodies or incompatible older formatting can still yield an idempotency conflict;
+the newly captured full body remains retained for operator inspection.
+A permanent `request_id_conflict` is never a receipt. The row gets `terminal: "request_id_conflict"`
+(a manual hold): it is not resent, sends no failure notices, raises one operator alert, and no longer
+blocks the cursor. It stays in the retry file for inspection; the operator deletes it once reviewed.
+Failed hold alerts retry at most once an hour and at most 5 times in total; failed row warnings are not retried.
+
+`source_window` is now a bounded cache of at most100 **named storage receipts**
+(`source_id`, `sequence`, `stored_id`), written atomically with each row receipt.
+Old entries without `stored_id` are observations and do not suppress a replay.
+Empty or unavailable source reads preserve stored receipts. The cache avoids
+repeat calls while its entries remain available; eviction can cause another
+safe idempotent replay. It is not an authority store or a complete delivery
+ledger. An ID returning with a different sequence from retained custody or a
+stored receipt is an actual identity collision and remains held for inspection.
+A distinct new ID can reuse a proven old sequence number: it uses its own send
+key and needs its own named receipt. The receipt cache is not a global ordering
+authority. Conflicting unresolved rows at the same sequence still require
+reconciliation because the active outbox has one ordering slot per sequence.
+
+Old `source_sequence_unproven` / `source_sequence_reset` holds also recover
+without a history ACK when their seat, cursor, recipient, observed bindings and
+immutable rows agree. Both the bridge and CLI use the same pure replay
+transition. All captured rows, including lower ones, enter the ordinary queue
+before the old hold is archived; current source-window disappearance cannot
+lose those snapshots. Recipient changes, conflicting IDs/sequences, invalid
+state or mixed recipient custody still need deliberate operator reconciliation.
+No accepted recipient is silently relabeled.
+
+### Operator warnings
+
+The headless runner injects `lib/operator-notify.mjs`, which executes the
+`operator_notify_script` helper (above) directly through `execFile`, without a shell.
+The helper sends Telegram through its existing service-user configuration and
+allowlist, independently of Mupot. The bridge never reads those secret files.
+Only zero exit plus the explicit positive message-id marker counts as a
+transport receipt; it proves neither human reading nor task completion.
+Library embedders must inject the notifier; the library default makes no
+external notification call.
+
+A private `<retry file>.operator.json` ledger claims each attempt before invoking
+the helper. Confirmed `delivered` events are suppressed. A hold warning recorded
+as **failed retries on the next tick**, using its same incident key; this
+includes a notifier exception converted to a failed outcome. An interrupted
+`attempting` event remains uncertain and needs operator inspection. Retrying a
+reported failure is at-least-once transport: a lost remote response can produce
+a duplicate warning. Every new hold has its own persisted UUID, so an old
+incident's tombstone cannot suppress a later incident.
+
+Row warnings keep their existing one-attempt-per-seat/hour cap and stable Mupot
+diagnostic key. The separate hold retry does not reset that cap. Failed row
+warnings and uncertain attempts still require operator reconciliation. A future
+hourly timestamp after a clock correction is clamped and persisted within one
+hour. Corrupt/unreadable/unwritable warning metadata suppresses the unrecordable
+external side effect, preserves evidence, and logs a diagnostic without blocking
+normal mail. It does not silently rebuild a notification ledger.
+
+The helper's configured15-second timeout per invocation is accepted. The serial
+mail loop can accumulate waits across notifying seats; no tighter whole-tick
+bound is claimed. Tests inject a fake notifier and never call the real helper.
+
+### Manual replay and remaining holds
+
+Routine old-cursor and late-row recovery needs no command or live restart by
+this build. With an affected writer paused through the approved runtime
+workflow, the compatibility command can replay a valid captured history hold:
+
+```sh
+node bin/seatlink-reconcile.mjs --seat example-seat --agent '<configured-agent-uuid>' --expect-hold '<active-hold-notice_key>' --ack-history --cursor-file '<state-dir>/orca-mail-cursor.json'
+```
+
+The historical `--ack-history` spelling is retained for compatibility. It now
+**queues every captured row for receipt verification**, including rows at or
+below the cursor; it never marks those rows delivered. It preserves the cursor,
+original retry receipts and attempts, writes augmented custody before archival,
+and leaves the notification ledger alone. It is not a Mupot inbox ACK. Exact key,
+binding, row identity and sequence checks refuse conflicting custody. The
+optional cursor flag defaults to the matching `ORCA_SEATLINK_STATE` directory.
+The command sends nothing and does not stop/start a service.
+
+Before resolving a recipient or true identity collision, privately preserve the
+cursor, retry, hold and warning files together. Keep each snapshot's
+`observed_agent`; restore an accidentally changed configuration rather than
+rewriting an outbox recipient. For intentional changes or conflicting epochs,
+resolve the original recipient's custody and keep its receipts before preparing
+new custody. Do not edit a captured body to evade an idempotency conflict.
+Failed/uncertain operator metadata and partial I/O failures need inspection;
+normal replay does not erase their evidence.
+
+No TTL, row drop, bounded lifetime storage, complete source history, live
+notification, or exactly-once delivery is claimed. Unresolved queues and
+remaining holds can grow and need operator attention. The source API still
+exposes only its current100-row window. This build does not install on a live
+gateway, merge, restart, rotate credentials or alter a registry.
+
+## Flight reporting (0.1.7, opt-in)
+
+Orca reports the flight lifecycle into mupot with no agent call. Set `flight_reporting: true` and `flight_agent_id: <seat's mupot agent id>` (a hint: mupot decides via the host grant) on a fleet that has `host_agent_id`/`host_key_file`. On startup and on each `agent.status.changed` event (Orca has no dispatch plugin event yet), or under `run-headless.mjs` (which gets no events) every `flight_tick_ms` (top-level, default 20000, min 5000; since 0.1.10), seatlink lists `orca orchestration worker-list`, signs `start` for each worker newly in progress and `land` when it settles (a row's outcome is `outcome ?? state`: Orca omits `outcome` once it equals the worker state, so a settled row is just `state: succeeded|failed|stopped|abandoned`; a bare non-terminal state is never read as settled; a bare `failed|stopped|abandoned|cancelled` lands only after it holds unchanged for `flight_failed_grace_ms`, default 120000, min 30000, timed from a first sighting saved in `flights.json`, because Orca can correct a worker from failed to succeeded; a bare `succeeded` lands at once). Only rows whose `host` is `local` (or absent) are this host's. `worker-list` is read page by page via `nextCursor` (at most 10 pages of 100); nothing is pruned from a partial read, for flights this host started only (`flights.json` in the state dir). The contract (mupot `docs/fleet/fleet-flights.md` @ f40ec845, #2504) is in `lib/flights-client.mjs`: envelope with the payload as a signed string; land outcomes are `succeeded|failed` (cancelled lands as failed); a flight mupot HOLDS is never landed from here. Needs the mupot endpoints and a live `seat_event_grants` row binding this host to that agent. A worker gets a flight only if its Orca task title/spec has dedicated whole lines `mupot-agent:<flight_agent_id>` (its seat) and `mupot-task:<uuid>` (1..50); quoted/inline text never counts and no lines = no flight (logged once). A failed task read is retried, never read as 'no marker'. Final start refusals are persisted; retryable ones back off like land. A land answered 409 `flight_tasks_incomplete` stays pending and is retried on later ticks with 30s doubling backoff capped at 10min; no new credential.
+
+Since 0.1.11 the signed `start` payload also names the worker's runtime, so mupot records what actually ran instead of the seat's attach profile (mupot task 9a7b3dc6). Orca's worker-list `agent` (`claude/claude-opus-5-5`) is split at the first `/` into `harness` (`claude`, Orca's agent id as is, not mapped) and `model` (`claude-opus-5-5`). Each half is sent only if it has the shape mupot accepts (harness: 1-64 of `A-Za-z0-9_.@-`; model: 1-128 of `A-Za-z0-9_./@-`), else it is left out. A worker with no `agent` starts with neither. If mupot answers the start `400 bad_request` because of these fields (an older mupot: `unknown payload field: harness`; a current one refusing a value: `harness: ...` / `model: ...`), seatlink logs it and retries the start once, at once, without them, under the same dispatch id. A 400 is a parse refusal before any write, so mupot holds no flight for that id and the retry is a fresh request. Any other 400, or a second one, is a final refusal as before.
