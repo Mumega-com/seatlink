@@ -3,7 +3,7 @@
   "id": "mupot-seatlink",
   "publisher": "mumega",
   "name": "Mupot Seatlink",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "Event-driven Mupot inbox delivery for Orca seats. Mupot SSE in, Orca agent.status.changed gates injection. No interval poller.",
   "engines": { "orca": ">=1.4.0" },
   "pluginApi": 1,

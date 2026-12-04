@@ -10,6 +10,8 @@ import { makeTestIo } from "../lib/setup/io.mjs";
 import { main } from "../lib/setup/cli.mjs";
 import { uninstallCommands, UNIT_NAME } from "../lib/setup/service-install.mjs";
 import { herdrSeatlinkRunning } from "../lib/service.mjs";
+import { publicKeyX } from "../lib/setup/hostkey.mjs";
+import { whoamiServer } from "./fixtures/whoami-server.mjs";
 
 const ROOT = path.join(import.meta.dirname, "..");
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "seatlink-daemon-"));
@@ -58,23 +60,26 @@ test("init says running only when the service manager confirms it", async () => 
   assert.match(io.text(), /not confirmed running yet[\s\S]*seatlink service status/);
 });
 
-test("without a host id the service is still installed; it waits, and init --host-id restarts it", async () => {
+test("before approval the service is still installed and waits; once approved, a re-run of init saves the host and restarts it", async () => {
   const home = tmp();
   const run = fakeRun({ ...ABSENT, "systemctl --user is-active": { stdout: "active\n" } });
   const io = makeTestIo();
-  assert.equal(await main(["init", "--yes", "--bot", `Helper=${A}`], { io, ...deps(home, { run }) }), 0, io.text());
+  const srv = whoamiServer({ tenant: "mumega" });
+  assert.equal(await main(["init", "--yes", "--bot", `Helper=${A}`], { io, ...deps(home, { run, fetchImpl: srv.fetchImpl }) }), 0, io.text());
   const cfg = JSON.parse(fs.readFileSync(cfgFile(home), "utf8"));
   assert.deepEqual([cfg.serve, cfg.serve_lock, cfg.fleets[0].host_agent_id], ["headless", true, undefined]);
   assert.ok(fs.existsSync(unitFile(home)));
   assert.ok(started(run.calls));
-  assert.match(io.text(), /It waits for the host id/);
-  assert.match(io.text(), /seatlink init --host-id/);
-  // The second run, with the host id: loaded from our own file now, so it is restarted.
+  assert.match(io.text(), /It waits for mupot to approve this computer, checking now and then/);
+  assert.doesNotMatch(io.text(), /--host-id/);
+  // The admin registers the key. The second run finds the host by itself; the unit is ours now, so it is restarted.
+  srv.register(publicKeyX(path.join(home, ".config/orca-seatlink/host-key.jwk")), HOST);
   const again = fakeRun({ "systemctl --user show -p LoadState": { stdout: "loaded\n" }, "systemctl --user show -p FragmentPath": { stdout: unitFile(home) + "\n" }, "systemctl --user is-active": { stdout: "active\n" } });
   const io2 = makeTestIo();
-  assert.equal(await main(["init", "--yes", "--bot", `Helper=${A}`, "--host-id", HOST], { io: io2, ...deps(home, { run: again }) }), 0, io2.text());
+  assert.equal(await main(["init", "--yes", "--bot", `Helper=${A}`], { io: io2, ...deps(home, { run: again, fetchImpl: srv.fetchImpl }) }), 0, io2.text());
   assert.equal(JSON.parse(fs.readFileSync(cfgFile(home), "utf8")).fleets[0].host_agent_id, HOST);
-  assert.ok(started(again.calls), "restarted so it connects with the host id");
+  assert.match(io2.text(), /mupot has approved this computer/);
+  assert.ok(started(again.calls), "restarted so it connects with the host");
 });
 
 test("--no-service is the explicit opt-out: the Orca plugin serves, no serve keys, no service touched", async () => {

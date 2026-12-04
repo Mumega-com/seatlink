@@ -25,9 +25,16 @@ import { clampFlightTick } from "./lib/flights.mjs";
 import { LOG_FILE, appendLine, loadConfig } from "./lib/state.mjs";
 import { makeServeLock, guardServe, serveLockEnabled } from "./lib/serve-lock.mjs";
 import { makeHealthWriter } from "./lib/health.mjs";
-import { currentVersion } from "./lib/setup/version.mjs";
+import { currentVersion, runCommand } from "./lib/setup/version.mjs";
+import { listBots } from "./lib/setup/init.mjs";
+import { resolveOrcaCli } from "./lib/orca.mjs";
+import { thisHost } from "./lib/state.mjs";
+import { abortableSleep } from "./lib/mupot.mjs";
+import { hasManagedFleet, resolveGrantedSeats, watchGrants, describe as describeGrants, RESTART_CODE } from "./lib/grant-watch.mjs";
 const log = (m) => { const l = `[${new Date().toISOString()}] ${m}`; console.log(l); try { appendLine(LOG_FILE, l); } catch {} };
-const config = loadConfig();
+const fileConfig = loadConfig();
+// The fleet `seatlink init` manages gains, in memory, a seat per approved bot (lib/grant-watch.mjs).
+let config = fileConfig;
 const lock = serveLockEnabled(config) ? makeServeLock({ role: "headless", log }) : null;
 let guard = null;
 let service = null;
@@ -46,7 +53,7 @@ if (lock) {
   for (const s of ["SIGTERM", "SIGINT"]) process.on(s, async () => { stopping = true; await service?.stop(); guard?.stop(); process.exit(0); });
   process.on("exit", () => lock.release()); // also on exit(1)/exit(75): never leave a lock behind
   // A runner that holds the lock but cannot serve exits instead of sitting on it.
-  const serveOrExit = () => { try { serve(); } catch (e) { log(`start failed: ${e.message}`); process.exit(1); } };
+  const serveOrExit = () => { try { serve()?.catch?.((e) => { log(`start failed: ${e.message}`); process.exit(1); }); } catch (e) { log(`start failed: ${e.message}`); process.exit(1); } };
   guard = guardServe({
     lock, log, onServe: serveOrExit,
     onRefused: () => process.exit(75),
@@ -55,10 +62,30 @@ if (lock) {
 } else {
   // Default: exactly as 0.1.12.
   for (const s of ["SIGTERM", "SIGINT"]) process.on(s, () => { service?.stop(); process.exit(0); });
-  serve();
+  serve()?.catch?.((e) => { log(`start failed: ${e.message}`); process.exit(1); });
 }
 
+// A config without a `seatlink init` fleet on this computer is served at once, exactly as before.
+// With one, the runner first asks mupot which bots it may wake (one signed request).
 function serve() {
+  const host = thisHost();
+  if (!hasManagedFleet(fileConfig, host)) return startServing(null, null);
+  const grantDeps = { host, fetchImpl: fetch, listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }) };
+  return resolveGrantedSeats({ config: fileConfig, ...grantDeps }).then(
+    (granted) => {
+      config = granted.config;
+      const line = describeGrants(granted);
+      if (line) log(line);
+      startServing(granted, grantDeps);
+    },
+    (e) => {
+      log(`bot lookup skipped: ${e?.code ?? e?.name ?? "error"}`);
+      startServing(null, null);
+    },
+  );
+}
+
+function startServing(granted, grantDeps) {
   const orca = makeOrca();
   // The runner has always read the neutral roster path, so it takes no older fallback (legacy: false).
   const HERDR_ROSTER = resolveHerdrSeatsFile({ config, log, legacy: false });
@@ -125,4 +152,20 @@ function serve() {
       }
     }, Math.max(Number(sp.interval_ms) || 10000, 2000));
   }
+  // Waiting for approval or for the first bot: when mupot approves new bots, restart to wake them.
+  if (granted && granted.state !== "unmanaged") {
+    const stopWatch = new AbortController();
+    watchGrants({
+      config: fileConfig, current: granted, ...grantDeps, log, signal: stopWatch.signal, sleep: abortableSleep,
+      onChange: async (res) => {
+        if (fenced()) return;
+        log(`mupot approved ${res.added.length ? res.added.join(", ") : "new bots"}: restarting to wake them`);
+        stopping = true;
+        await service?.stop();
+        process.exit(RESTART_CODE); // the systemd unit and the LaunchAgent restart a non-zero exit
+      },
+    }).catch((e) => log(`bot lookup stopped: ${e?.code ?? e?.name ?? "error"}`));
+    for (const sig of ["SIGTERM", "SIGINT"]) process.once(sig, () => stopWatch.abort());
+  }
+
 }

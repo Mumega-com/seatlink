@@ -10,6 +10,53 @@ without `config_version` is version 1. A future format change will upgrade old f
 (the file on disk is only rewritten when you run a command that says so), and a config written by a
 newer seatlink is refused with a plain message instead of being misread.
 
+## [0.2.2] — 2026-12-04
+
+A guest never types or sees an id: not the host's, not a bot's agent.
+
+### Changed
+- **No agent-id question.** mupot's whoami also lists the agents this computer is granted (ids and
+  names only: agent id, slug, name, runtime label). `init` maps each to a local Orca bot from
+  `orca bot list --json`: the bot its runtime label names (`claude-code (Orca bot Juniper)` →
+  Juniper), else the bot with the agent's exact name or slug. It asks only when two bots could
+  match, offering them by name; `--yes` never guesses. A runtime label that names a bot this
+  computer does not have is asked about too, never bound to another bot by name. No match is said
+  in plain words. A bot or agent a hand-made fleet already uses is left to it. Approved but no bot
+  granted yet: "Waiting for your admin to approve your bots".
+- **The background service picks up the first approved bots by itself.** Before it starts, it adds
+  a seat in memory for each newly granted agent that maps to exactly one free bot (only in the fleet
+  `seatlink init` manages; a hand-made config is served as written). While it waits for approval
+  or for its first bot it asks again quietly (1 min, doubling to 10 min); when bots are approved
+  it stops and exits 76, and systemd / launchd start it again with them. It stops checking once
+  it serves a bot: a bot approved later needs `seatlink init` again (or `seatlink service
+  restart`). The Orca plugin mode (`--no-service`) never looks bots up by itself: run
+  `seatlink init` again once bots are approved.
+- **Only a plain https mupot address is signed for.** `init` refuses an address with a user part
+  (`https://a@b` goes to `b`), a port, a path, or no https, and every signed lookup goes only to
+  that origin. Bots are bound only from an answer for the configured workspace.
+- **`seatlink init` takes no host id.** It makes the key pair, asks mupot once whether the key is
+  registered, and otherwise shows ONE code to send the admin: the public key ("Send this code to
+  your admin: …"). No question about a host id, and nothing for the admin to send back.
+- **Seatlink finds its host by itself.** With no `host_agent_id` in the config, it signs a
+  "which host holds my key?" request (mupot `POST /api/fleet/events/whoami`, mupot#2582) and uses
+  the one host agent mupot names. The service does this on start and, until an admin registers the
+  key, keeps asking quietly (after 1 min, doubling to every 10 min; seats show `waiting:approval`,
+  which raises no stream-down alert). `doctor` does it too. `init` saves the answer in the config;
+  the service keeps it in memory and never rewrites its config.
+- **Plain words.** `init` and `doctor` show no host id and no agent ids unless `--verbose`.
+  Not approved yet: "Waiting for mupot to approve this computer. Send this code to your admin: …".
+  A mupot without the lookup yet is waited for too; a key registered on two host agents is
+  refused with what the admin must fix.
+
+### Kept
+- `seatlink init --host-id ID` still works as an override for old setups, and a configured
+  `host_agent_id` is used as is (no lookup). `--bot NAME=AGENT_ID` still works for scripts.
+  Existing configs need no change: their seats are kept as written.
+
+### Needs
+- mupot with mupot#2582 for the lookup. An older mupot answers 404: seatlink waits and says so;
+  `--host-id` still finishes a setup by hand.
+
 ## [0.2.1] — 2026-12-02
 
 The first public release of [Mumega-com/seatlink](https://github.com/Mumega-com/seatlink) (MIT).

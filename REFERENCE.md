@@ -1,4 +1,4 @@
-# mupot-seatlink for Orca (`mumega.mupot-seatlink` 0.2.1)
+# mupot-seatlink for Orca (`mumega.mupot-seatlink` 0.2.2)
 
 Wake an existing background Orca agent when Mupot mail arrives. The default is
 **Option B: harness OAuth for MCP, signed host channel for wake**. Seatlink never
@@ -53,7 +53,20 @@ path alone never enables bearer use; in OAuth mode it is ignored. To migrate,
 remove that path after verifying harness OAuth and the host grant. A fleet that
 needs the old behaviour opts into `auth_mode: "bearer"` explicitly.
 
-Channel fleets require `mupot_tenant`, `host_agent_id` and `host_key_file`.
+Channel fleets require `mupot_tenant` and `host_key_file`. `host_agent_id` is
+optional since 0.2.2: without it, seatlink asks mupot which host agent holds its
+key (`POST /api/fleet/events/whoami`, signed
+`seat-events-whoami:v1 \n tenant \n x \n ts \n nonce`; mupot#2582) on service
+start (in memory; waits as `waiting:approval`, asking again after 1 min,
+doubling to every 10 min, until an admin registers the key), on `doctor`, and on
+`init` (which saves it). A configured `host_agent_id` is used as is.
+The same answer lists the agents the host is granted (`granted`: agent id, slug,
+name, runtime label). `init` and the headless runner map each to a local Orca bot
+(`lib/grant-seats.mjs`: the bot named by the runtime label "(Orca bot NAME)",
+else the exact name or slug; ambiguous ones are asked about by name in `init`,
+never guessed). The runner adds those seats in memory to the `seatlink init`
+fleet only, and exits 76 to be restarted when newly approved bots appear while
+it waits (systemd `Restart=on-failure`, launchd `SuccessfulExit: false`).
 The host key is an Ed25519 private JWK, outside repositories, mode 0600. It is
 not an agent bearer and does not grant MCP/inbox-body access. Tickets last up
 to 60 seconds, are single use, and are never logged. Reconnect signs a new

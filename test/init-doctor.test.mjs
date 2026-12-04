@@ -13,6 +13,7 @@ import { makeHealthWriter, readHealth, lastReceipts } from "../lib/health.mjs";
 import { makeTestIo } from "../lib/setup/io.mjs";
 import { main } from "../lib/setup/cli.mjs";
 import { canonicalTicketMessage } from "../lib/channel.mjs";
+import { whoamiServer } from "./fixtures/whoami-server.mjs";
 
 const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "seatlink-init-"));
 const NO_SIBLING = "/nonexistent/seatlink-test/fleets.json";
@@ -91,7 +92,8 @@ test("enrollment request: the admin's four calls in order, public key only, one 
   assert.match(r, /slug: "guests-mac-orca-host"/);
   assert.match(r, /human mupot session/);
   assert.match(r, /never sees mail text/);
-  assert.match(r, /seatlink init --host-id/);
+  assert.match(r, /Nothing to send back: this computer finds its host by itself/);
+  assert.doesNotMatch(r, /seatlink init --host-id/, "the admin never has to send an id back");
   const known = enrollmentRequest({ host: "h", api: "https://x", tenant: "t", x: "PUBX", bots: [{ name: "one", agent_id: B }], hostId: HOST });
   assert.doesNotMatch(known, /create_agent|mint_agent_token|<HOST ID>/);
   assert.match(known, new RegExp(`host_agent_id: "${HOST}"`));
@@ -112,10 +114,11 @@ test("buildConfig: replaces only the managed fleet; every other fleet stays byte
   assert.equal(fresh.config.fleets[0].host_agent_id, undefined);
 });
 
-test("init (scripted): makes the key, writes one managed fleet, prints the request, calls no network, never shows the private key", async () => {
+test("init (scripted): makes the key, writes one managed fleet, asks mupot once (signed, not yet approved), shows ONE code, never shows the private key", async () => {
   const home = tmp();
   const io = makeTestIo();
-  const code = await main(["init", "--yes", "--bot", `Helper=${A}`, "--no-service"], { io, ...deps(home) });
+  const srv = whoamiServer({ tenant: "mumega" });
+  const code = await main(["init", "--yes", "--bot", `Helper=${A}`, "--no-service"], { io, ...deps(home, { fetchImpl: srv.fetchImpl }) });
   assert.equal(code, 0, io.text());
   const cfg = JSON.parse(fs.readFileSync(cfgFile(home), "utf8"));
   const [fleet] = cfg.fleets;
@@ -130,29 +133,65 @@ test("init (scripted): makes the key, writes one managed fleet, prints the reque
   const req = fs.readFileSync(path.join(home, ".config/orca-seatlink/enrollment-request.txt"), "utf8");
   assert.ok(!req.includes(d));
   assert.match(req, new RegExp(publicKeyX(keyFile(home))));
-  assert.match(io.text(), /seatlink init --host-id <host id>/);
+  // One signed lookup, public data only: no bearer, no redirect, no private key.
+  assert.equal(srv.calls.length, 1);
+  assert.equal(srv.calls[0].url, "https://mupot.mumega.com/api/fleet/events/whoami");
+  assert.equal(srv.calls[0].redirect, "manual");
+  assert.equal(srv.calls[0].headers.Authorization, undefined);
+  assert.deepEqual(Object.keys(srv.calls[0].body).sort(), ["nonce", "sig", "ts", "x"]);
+  assert.ok(!JSON.stringify(srv.calls).includes(d));
+  // Plain words: the one code, no host id, no question about one.
+  assert.match(io.text(), /Waiting for mupot to approve this computer\./);
+  assert.match(io.text(), new RegExp(`Send this code to your admin: ${publicKeyX(keyFile(home))}`));
+  assert.doesNotMatch(io.text(), /host id|--host-id|HOST ID/i);
+  assert.ok(!io.text().includes(A), "no uuid unless --verbose");
 });
 
-test("init (interactive): numbers pick bots, Enter keeps defaults, and a re-run with --host-id keeps the same key", async () => {
+test("init (interactive): no id is typed — approved agents map to Orca bots by name; a re-run keeps the key and the bots", async () => {
   const home = tmp();
-  const io = makeTestIo(["", "", "2", B, "", "y"]);
-  assert.equal(await main(["init"], { io, ...deps(home, { run: fakeRun({ extra: { "systemctl --user show -p LoadState": { stdout: "not-found\n" } } }) }) }), 0, io.text());
+  const srv = whoamiServer({ grants: { [HOST]: [{ agent_id: B, slug: "scout", name: "Scout", runtime: "" }] } });
+  const svc = { extra: { "systemctl --user show -p LoadState": { stdout: "not-found\n" } } };
+  // First run: not approved yet. Enter for the address and workspace, then save.
+  const io = makeTestIo(["", "", "y"]);
+  assert.equal(await main(["init"], { io, ...deps(home, { run: fakeRun(svc), fetchImpl: srv.fetchImpl }) }), 0, io.text());
   const x1 = publicKeyX(keyFile(home));
-  assert.match(io.text(), /1\) Helper \(claude\)/);
+  assert.doesNotMatch(io.text(), /agent id/i);
   let cfg = JSON.parse(fs.readFileSync(cfgFile(home), "utf8"));
-  assert.equal(cfg.fleets[0].seats[0].bot_name, "Scout");
-  // Second run: every prompt defaults to the first answers; only the host id is new.
-  const io2 = makeTestIo(["", "", "", "", "y"]);
-  const run = fakeRun({ extra: { "systemctl --user show -p LoadState": { stdout: "not-found\n" } } });
-  assert.equal(await main(["init", "--host-id", HOST], { io: io2, ...deps(home, { run }) }), 0, io2.text());
+  assert.deepEqual(cfg.fleets[0].seats, [], "no bot until mupot approves one");
+  // The admin registers the key and grants Scout's agent. The re-run finds both by itself.
+  srv.register(x1, HOST);
+  const io2 = makeTestIo(["", "", "y"]);
+  const run = fakeRun(svc);
+  assert.equal(await main(["init"], { io: io2, ...deps(home, { run, fetchImpl: srv.fetchImpl }) }), 0, io2.text());
   cfg = JSON.parse(fs.readFileSync(cfgFile(home), "utf8"));
   assert.equal(cfg.fleets.length, 1);
   assert.equal(cfg.fleets[0].host_agent_id, HOST);
-  assert.equal(cfg.fleets[0].seats[0].mupot_agent_id, B);
+  assert.deepEqual(cfg.fleets[0].seats.map((s) => [s.bot_name, s.bot_id, s.mupot_agent_id]), [["Scout", BOTS[1].id, B]]);
   assert.equal(publicKeyX(keyFile(home)), x1, "the key is kept");
   assert.match(io2.text(), /Using the key you already have/);
-  assert.match(io2.text(), /set up already/);
-  assert.ok(run.calls.some((c) => c.startsWith("systemctl --user restart mupot-seatlink.service")), "the re-run restarts the service so it picks up the host id");
+  assert.match(io2.text(), /Seatlink will wake: Scout/);
+  assert.ok(!io2.text().includes(B) && !io2.text().includes(HOST), "no id on screen");
+  assert.ok(run.calls.some((c) => c.startsWith("systemctl --user restart mupot-seatlink.service")), "the re-run restarts the service");
+});
+
+test("init asks only when two Orca bots could be the same agent, by bot name, never an id", async () => {
+  const home = tmp();
+  const bots = [BOTS[0], { id: "eeeeeeee-5555-4555-8555-555555555555", name: "helper", agent: "codex", paused: false }];
+  const srv = whoamiServer({ grants: { [HOST]: [{ agent_id: A, slug: "helper", name: "Helper", runtime: "" }] } });
+  fs.mkdirSync(path.dirname(keyFile(home)), { recursive: true });
+  srv.register(createHostKey(keyFile(home)), HOST);
+  const io = makeTestIo(["", "", "2", "y"]);
+  assert.equal(await main(["init", "--no-service"], { io, ...deps(home, { run: fakeRun({ bots }), fetchImpl: srv.fetchImpl }) }), 0, io.text());
+  assert.match(io.text(), /Which Orca bot is "Helper"\?\n    1\) Helper\n    2\) helper\n    0\) none of these/);
+  assert.ok(!io.text().includes(A) && !io.text().includes(bots[1].id), "choices by name only");
+  const seat = JSON.parse(fs.readFileSync(cfgFile(home), "utf8")).fleets[0].seats[0];
+  assert.deepEqual([seat.bot_id, seat.mupot_agent_id], [bots[1].id, A]);
+  // --yes never guesses: the ambiguous agent is left out, said in plain words.
+  const io2 = makeTestIo();
+  fs.rmSync(cfgFile(home));
+  assert.equal(await main(["init", "--yes", "--no-service"], { io: io2, ...deps(home, { run: fakeRun({ bots }), fetchImpl: srv.fetchImpl }) }), 0, io2.text());
+  assert.match(io2.text(), /More than one Orca bot could be "Helper" \(Helper, helper\)/);
+  assert.deepEqual(JSON.parse(fs.readFileSync(cfgFile(home), "utf8")).fleets[0].seats, []);
 });
 
 test("init refuses: a bad agent id, an unknown bot, an agent another fleet already wakes, a key readable by others", async () => {
@@ -160,7 +199,7 @@ test("init refuses: a bad agent id, an unknown bot, an agent another fleet alrea
   let io = makeTestIo();
   assert.equal(await main(["init", "--yes", "--bot", "Helper=not-a-uuid"], { io, ...deps(home) }), 1);
   assert.match(io.text(), /is not a mupot agent id/);
-  assert.match(io.text(), /boot_context/);
+  assert.match(io.text(), /Leave out --bot/);
   io = makeTestIo();
   assert.equal(await main(["init", "--yes", "--bot", `Nobody=${A}`], { io, ...deps(home) }), 1);
   assert.match(io.text(), /no Orca bot "Nobody"/);
@@ -170,8 +209,11 @@ test("init refuses: a bad agent id, an unknown bot, an agent another fleet alrea
   assert.equal(await main(["init", "--yes", "--bot", `Helper=${A}`], { io, ...deps(home) }), 1);
   assert.match(io.text(), /already woken by seat "s"/);
   fs.rmSync(cfgFile(home));
-  fs.mkdirSync(path.dirname(keyFile(home)), { recursive: true });
-  createHostKey(keyFile(home));
+  // The key is made before any bot is looked at, so it exists by now.
+  if (!fs.existsSync(keyFile(home))) {
+    fs.mkdirSync(path.dirname(keyFile(home)), { recursive: true });
+    createHostKey(keyFile(home));
+  }
   fs.chmodSync(keyFile(home), 0o644);
   const before = fs.readFileSync(keyFile(home), "utf8");
   io = makeTestIo();
@@ -238,13 +280,17 @@ test("doctor: per bot — Orca, sign-in, granted, stream, last wake — and each
   assert.match(out, /2 things need attention/);
 });
 
-test("doctor: an unregistered key gets the exact register_agent_key call; --offline sends nothing", async () => {
+test("doctor: an unregistered key gets the code to send (the exact admin call with --verbose); --offline sends nothing", async () => {
   const { home, kf } = guest();
   const fetchImpl = async () => new Response("", { status: 401, headers: { "content-type": "application/json" } });
   let io = makeTestIo();
   await main(["doctor"], { io, ...deps(home, { run: svcRun(), fetchImpl }) });
+  assert.match(io.text(), new RegExp(`Send this code to your admin: ${publicKeyX(kf)}`));
+  assert.ok(!io.text().includes(HOST), "no host id without --verbose");
+  assert.match(io.text(), /Granted: not known until mupot approves this computer/);
+  io = makeTestIo();
+  await main(["doctor", "--verbose"], { io, ...deps(home, { run: svcRun(), fetchImpl }) });
   assert.match(io.text(), new RegExp(`register_agent_key \\{ agent: "${HOST}", public_key: "${publicKeyX(kf)}" \\}`));
-  assert.match(io.text(), /Granted: not known until this computer's identity works/);
   io = makeTestIo();
   const run = svcRun();
   await main(["doctor", "--offline"], { io, ...deps(home, { run, fetchImpl: noFetch }) });

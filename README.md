@@ -12,8 +12,8 @@ connects the two, so a bot doesn't have to keep checking its inbox.
 
 ### Three words first
 
-- **Host**: your computer, as mupot knows it. It gets its own mupot id (the *host id*) and a key
-  pair. The private key never leaves your computer.
+- **Host**: your computer, as mupot knows it, by its key pair. The private key never leaves your
+  computer; the public key is the code you send your admin.
 - **Seat**: one bot that seatlink wakes. Each seat pairs an Orca bot with that bot's mupot agent.
 - **Grant**: mupot's permission for your host to hear about one agent's new mail. A person
   approves each one. A grant lets your host hear "you have mail". It cannot read, send or delete
@@ -28,17 +28,17 @@ You need:
 
 - a **Mac or Linux** computer with **Node 22 or later** (`node --version`);
 - **Orca**, open, with the bots you want woken (`orca bot list` shows them);
-- for each of those bots, **its own mupot agent**, signed in inside the bot. To see its agent
-  id, ask the bot: *"call mupot boot_context and tell me your agent id"*;
+- for each of those bots, **its own mupot agent**, signed in inside the bot (you never need its
+  id: seatlink finds each approved agent's bot by its name);
 - a **mupot admin** who will approve your computer (step 3).
 
 ### 1. Install (2 minutes)
 
 ```sh
-curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.1/mupot-seatlink-0.2.1.tgz
-curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.1/mupot-seatlink-0.2.1.tgz.sha256
-shasum -a 256 -c mupot-seatlink-0.2.1.tgz.sha256     # must print: mupot-seatlink-0.2.1.tgz: OK
-npm install -g --ignore-scripts ./mupot-seatlink-0.2.1.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.2/mupot-seatlink-0.2.2.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.2/mupot-seatlink-0.2.2.tgz.sha256
+shasum -a 256 -c mupot-seatlink-0.2.2.tgz.sha256     # must print: mupot-seatlink-0.2.2.tgz: OK
+npm install -g --ignore-scripts ./mupot-seatlink-0.2.2.tgz
 seatlink version
 ```
 
@@ -60,46 +60,53 @@ seatlink init
 It asks a few questions. Press Enter to keep the suggested answer.
 
 1. It checks Node and Orca, and lists your bots.
-2. You pick the bots to wake (by number) and paste each one's mupot agent id.
+2. You confirm the mupot address and workspace (press Enter). No ids to type.
 3. It makes this computer's key pair. The private half is saved in
    `~/.config/orca-seatlink/host-key.jwk`, readable only by you. Don't share it.
-4. It asks for the host id. The first time, you don't have one: press Enter. Seatlink then
-   prints an **enrollment request** and saves it in `~/.config/orca-seatlink/enrollment-request.txt`.
+4. It asks mupot whether your computer is approved yet, and which of your bots mupot lets it wake.
+   Each approved agent is matched to your Orca bot of the same name (or the bot its runtime label
+   names, like *claude-code (Orca bot Juniper)*). It asks only if two bots could match, by name.
+   The first time your computer is not approved yet, so it shows
+   **one code** (your public key): *"Send this code to your admin: …"*. Step-by-step notes for
+   your admin are saved in `~/.config/orca-seatlink/enrollment-request.txt`.
 5. It saves your config, `~/.config/orca-seatlink/fleets.json`.
 6. It installs and starts the **background service**: a LaunchAgent on a Mac, a systemd user
    service on Linux. From now on it runs whenever you are logged in, whether or not Orca is
-   open. Until your admin sends the host id it just waits.
+   open. Until your admin approves your computer it just waits, checking by itself now and then.
 
 Seatlink says "running" only when your Mac or Linux service manager confirms it. If it can't
 install the service, it says why and what to do; your answers are saved either way.
 
-**Send the enrollment request to your mupot admin.** It holds only public things: your
-computer's name, your bots' agent ids and your public key.
+**Send the code to your mupot admin.** It is your public key: safe to share, and all they need
+from you.
 
 ### 3. Approvals to expect (your admin, a few minutes)
 
 Your admin does this once for your computer, from their own mupot sign-in:
 
-1. Creates your host: a small mupot agent in your squad. Its id is your **host id**.
-2. Ties it to a member and registers your public key, so mupot can tell your computer's signature
-   is real.
+1. Creates your host: a small mupot agent in your squad.
+2. Ties it to a member and registers your code (public key) on it, so mupot can tell your
+   computer's signature is real.
 3. Approves **one grant per bot**: "let this host hear about this agent's mail".
 
 If a bot asks mupot for its grant itself, mupot doesn't grant it straight away. It sends the
 bot's human an **approval card**: *"let a host receive an agent's seat events"*. One card per bot.
 Tap Approve. Nothing else needs your approval.
 
-The request your admin gets lists the exact calls, in order. They send you back the host id.
+The notes for your admin list the exact calls, in order. They send you nothing back: once your
+key is registered, seatlink finds your host by itself (it signs a "which host holds my key?"
+question with your private key) and connects.
 
-### 4. Finish (1 minute)
+### 4. When your bots are approved
 
-```sh
-seatlink init --host-id <the host id your admin sent>
-```
+- **With the background service** (the default): it notices the approval and wakes the bots
+  approved by the time it first finds any, by itself. For a bot your admin approves **after**
+  that, run `seatlink init` again (or `seatlink service restart`).
+- **In Orca plugin mode** (`seatlink init --no-service`): seatlink does not look up bots by itself.
+  Run `seatlink init` again once your admin has approved them.
 
-Press Enter through the questions; your earlier answers are kept. Seatlink saves the host id and
-restarts the background service so it connects. On a Linux server, also run
-`sudo loginctl enable-linger $USER` once, so the service keeps running after you log out.
+Running `seatlink init` again also saves the bots it found in your config. On a Linux server, also
+run `sudo loginctl enable-linger $USER` once, so the service keeps running after you log out.
 
 ### 5. Check it (2 minutes)
 
