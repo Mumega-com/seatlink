@@ -38,7 +38,7 @@ function runHeadless({ config = {}, reporter }) {
     makeHealthWriter: () => ({ tick() {} }), currentVersion: () => "test", // 0.2.0 status snapshot (lib/health.mjs)
     thisHost: () => "test-host", hasManagedFleet: () => false, // 0.2.2: no init fleet here, so no bot lookup (lib/grant-watch.mjs)
     resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({ alert() {}, clear() {} }), // 0.2.0 config keys (lib/local-paths.mjs)
-    os, path,
+    os, path, createApprovalCache: () => ({ ask: async () => null }), // 0.2.5
     createSeatlink: (opts) => {
       const s = createSeatlink({ ...opts, herdrRunning: () => false, flightReporter: reporter, alerter: () => {} });
       const start = s.start.bind(s);
@@ -119,7 +119,7 @@ test('headless: no flight timer when flight reporting is off', () => {
     makeHealthWriter: () => ({ tick() {} }), currentVersion: () => "test", // 0.2.0 status snapshot (lib/health.mjs)
     thisHost: () => "test-host", hasManagedFleet: () => false, // 0.2.2: no init fleet here, so no bot lookup (lib/grant-watch.mjs)
     resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({ alert() {}, clear() {} }), // 0.2.0 config keys (lib/local-paths.mjs)
-    os, path,
+    os, path, createApprovalCache: () => ({ ask: async () => null }), // 0.2.5
     createSeatlink: (opts) => createSeatlink({ ...opts, herdrRunning: () => false, alerter: () => {} }),
     herdrServedUuids: () => null, makeOrca: () => ({}), makeRegistry: () => ({ lookup: () => null }),
     probeSeats() {}, makeStatusReporter: () => ({}), clampStatusInterval: () => 0,

@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 
-// PR #35 Codex P2 at bbe957d3 (launchd/README.md:19): the headless runner needs Node 22+
+// PR #35 review finding (launchd/README.md): the headless runner needs Node 22+
 // (import.meta.dirname, globalThis.WebSocket). On an older Node it must say so and exit in a way
 // the LaunchAgent does not restart, instead of crash-looping under KeepAlive.
 

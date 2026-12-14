@@ -10,10 +10,12 @@ const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
 
 // Fake mupot per docs/fleet/fleet-flights.md: verifies the envelope + signature, is idempotent on start,
 // only lands flights it created, refuses reused nonces.
-// `startKeys`: the start payload keys this mupot accepts. An OLD mupot (before 9a7b3dc6) knows only the first four and
+// `startKeys`: the start payload keys this mupot accepts. An OLD mupot (before the harness/model fields) knows only the first four and
 // answers like the real one: 400 bad_request "unknown payload field: <key>". The current one also takes harness/model.
 const NEW_START_KEYS = ["agent_id", "goal", "title", "task_ids", "harness", "model"];
-function fakeMupot({ startKeys = NEW_START_KEYS } = {}) {
+// `taskStatus(p)`: the task-status answer as [status, body]. Without it the fake is a mupot older than #2608: the
+// route is not there (404, no JSON), so a bare failed dispatch lands failed exactly as before seatlink 0.2.4.
+function fakeMupot({ startKeys = NEW_START_KEYS, taskStatus = null } = {}) {
   const flights = new Map(); // client_request_id -> {id, payload, status}
   const calls = [];
   const nonces = new Set();
@@ -39,6 +41,11 @@ function fakeMupot({ startKeys = NEW_START_KEYS } = {}) {
       const id = `f-${flights.size + 1}`;
       flights.set(req.client_request_id, { id, payload: req.payload, status: "running" });
       return reply(201, { ok: true, flight: { id, status: "running", live: true } });
+    }
+    if (op === "task-status") {
+      if (!taskStatus) return { ok: false, status: 404, text: async () => "Not Found" };
+      const [status, body] = taskStatus(p);
+      return reply(status, body);
     }
     const f = [...flights.values()].find((x) => x.id === p.flight_id);
     if (!f) return reply(404, { error: "flight_not_found" });
@@ -546,7 +553,7 @@ test("workerRows/workerOutcome: CLI envelope unwrapped; a refused envelope is a 
   assert.ok(logs.some((l) => l.includes("worker-list refused")));
 });
 
-// mupot task 9a7b3dc6: the flight records the worker's REAL harness/model (Orca's worker-list `agent`), not the seat's profile.
+// The flight records the worker's REAL harness/model (Orca's worker-list `agent`), not the seat's profile.
 test("start sends the worker's harness and model from Orca's `agent` field, inside the signed payload", async () => {
   const w = { list: [{ dispatchId: "ctx_rt", taskId: "task_1", outcome: "in_progress", agent: "claude/claude-opus-5-5", host: "local" }] };
   const { m, r } = harness(w);

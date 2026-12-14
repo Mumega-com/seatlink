@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-// PR #35 Codex P2s at bbe957d3 on main.mjs (retirement chain). Own file and process: the state dir
+// PR #35 review findings on main.mjs (retirement chain). Own file and process: the state dir
 // and config path are fixed when lib/state.mjs is first imported.
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seatlink-activation-races-"));
 const configFile = path.join(dir, "fleets.fixture.json");

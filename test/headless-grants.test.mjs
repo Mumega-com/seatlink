@@ -14,14 +14,16 @@ const withBot = { ...fileConfig, fleets: [{ ...fileConfig.fleets[0], host_agent_
 function runner({ managed = true, granted, changeTo = null }) {
   const logs = [], exits = [], events = [];
   let createdWith = null;
+  const asked = [];
   const service = { seats: new Map(), start: async () => {}, stop: async () => { events.push('stop'); } };
   const source = fs.readFileSync(new URL('../run-headless.mjs', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   vm.runInNewContext(source, {
     makeHealthWriter: () => ({ tick() {} }), currentVersion: () => 'test',
     thisHost: () => 'guestbox', hasManagedFleet: () => managed,
-    resolveGrantedSeats: async ({ config }) => { assert.equal(config, fileConfig, 'asked with the file as written'); return granted; },
-    describeGrants: () => 'approved bots found by name: Juniper',
+    resolveGrantedSeats: async (args) => { const { config } = args; asked.push(args); assert.equal(config, fileConfig, 'asked with the file as written'); return granted; },
+    describeGrants: (g) => (g.approval ? `link: ${g.approval.url}` : 'approved bots found by name: Juniper'),
     watchGrants: async ({ onChange, current }) => { events.push(['watch', current.state]); if (changeTo) await onChange(changeTo); },
+    createApprovalCache: () => ({ ask: async () => null }), // 0.2.5: the open approval link, kept in memory
     RESTART_CODE: 76, listBots: async () => ({ ok: true, bots: [] }), runCommand() {}, resolveOrcaCli: () => 'orca', abortableSleep: async () => {},
     fetch: async () => { throw new Error('no network in this fixture'); },
     resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({ alert() {}, clear() {} }),
@@ -36,7 +38,7 @@ function runner({ managed = true, granted, changeTo = null }) {
     console: { log: (m) => logs.push(m) },
     setInterval() {}, AbortController,
   });
-  return { logs, exits, events, created: () => createdWith };
+  return { logs, exits, events, asked, created: () => createdWith };
 }
 
 const settle = () => new Promise((r) => setTimeout(r, 20));
@@ -63,4 +65,17 @@ test('no init fleet on this computer: served at once as written, nothing is look
   assert.equal(r.created(), fileConfig, 'synchronous, as before 0.2.2');
   await settle();
   assert.deepEqual(r.events, []);
+});
+
+test('0.2.5: the approval link is asked for in the background: serving starts first, the link is logged when it arrives', async () => {
+  let release;
+  const approvalPending = new Promise((res) => (release = res));
+  const r = runner({ granted: { state: 'waiting', reason: 'not_enrolled', config: fileConfig, approval: null, approvalPending } });
+  await settle();
+  assert.equal(r.asked[0].deferApproval, true, 'the runner does not wait for the door');
+  assert.equal(r.created(), fileConfig, 'serving started while the door is still thinking');
+  assert.equal(r.logs.filter((l) => l.includes('link:')).length, 0);
+  release({ ok: true, url: 'https://mupot.mumega.com/computers/approve/creq_x' });
+  await settle();
+  assert.equal(r.logs.filter((l) => l.includes('link: https://mupot.mumega.com/computers/approve/creq_x')).length, 1);
 });

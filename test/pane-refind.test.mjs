@@ -14,7 +14,7 @@ import { toHint } from "../lib/hints.mjs";
 import { probeSeats } from "../lib/probe.mjs";
 
 const TMP = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "pane-refind-"));
-const spec = { seat: "bravo", harness: "codex", mupot_agent_id: "a9423609", mupot_token_file: "/nonexistent" };
+const spec = { seat: "bravo", harness: "codex", mupot_agent_id: "5eed00c2", mupot_token_file: "/nonexistent" };
 const OLD = { fleet: "server", worktreeId: "r::/w/bravo-codex-OLD", handle: "term_old", tabId: "tab-old", leafId: "leaf-old", harness: "codex" };
 const term = (o) => ({ connected: true, writable: true, ...o });
 // A would-be replacement in the SAME worktree and harness: still never adopted.
@@ -64,7 +64,7 @@ test("registered pane gone, a perfect-looking replacement exists: NOT adopted, o
   assert.equal(fs.readFileSync(w.file, "utf8"), before, "registry.json is byte-identical: nothing rewrote it");
   assert.equal(w.registry.lookup("bravo").tabId, "tab-old");
   assert.equal(w.seat.queue.size, 1, "mail stays pending");
-  assert.equal(w.cursors["a9423609"], undefined, "cursor not advanced");
+  assert.equal(w.cursors["5eed00c2"], undefined, "cursor not advanced");
 });
 
 test("no loop: inside the cooldown no inventory call, no send, no second alert; after it one more look, still one alert", async () => {
@@ -136,7 +136,7 @@ test("a returned registered pane resumes delivery: paneLost and the alert clear,
   w.seat.onStatus("done");
   await w.seat.chain;
   assert.equal(w.sends.at(-1), "term_old2", "refreshed handle of the registered pane");
-  assert.equal(w.cursors["a9423609"], 17);
+  assert.equal(w.cursors["5eed00c2"], 17);
   assert.equal(w.seat.paneLost, null);
   assert.equal(w.registry.lookup("bravo").tabId, "tab-old");
 });

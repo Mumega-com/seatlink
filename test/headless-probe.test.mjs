@@ -1,4 +1,4 @@
-// One test per gate finding (task 6fe49f49 round 2).
+// One test per review finding (second review round).
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { Seat } from "../lib/seat.mjs";

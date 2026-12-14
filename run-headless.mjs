@@ -30,6 +30,7 @@ import { listBots } from "./lib/setup/init.mjs";
 import { resolveOrcaCli } from "./lib/orca.mjs";
 import { thisHost } from "./lib/state.mjs";
 import { abortableSleep } from "./lib/mupot.mjs";
+import { createApprovalCache } from "./lib/approval-link.mjs";
 import { hasManagedFleet, resolveGrantedSeats, watchGrants, describe as describeGrants, RESTART_CODE } from "./lib/grant-watch.mjs";
 const log = (m) => { const l = `[${new Date().toISOString()}] ${m}`; console.log(l); try { appendLine(LOG_FILE, l); } catch {} };
 const fileConfig = loadConfig();
@@ -70,13 +71,19 @@ if (lock) {
 function serve() {
   const host = thisHost();
   if (!hasManagedFleet(fileConfig, host)) return startServing(null, null);
-  const grantDeps = { host, fetchImpl: fetch, listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }) };
-  return resolveGrantedSeats({ config: fileConfig, ...grantDeps }).then(
+  const grantDeps = { host, fetchImpl: fetch, approvals: createApprovalCache(), listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }) };
+  // The approval link is asked for in the background: serving never waits for it.
+  return resolveGrantedSeats({ config: fileConfig, ...grantDeps, deferApproval: true }).then(
     (granted) => {
       config = granted.config;
       const line = describeGrants(granted);
       if (line) log(line);
       startServing(granted, grantDeps);
+      granted.approvalPending?.then((approval) => {
+        granted.approval = approval;
+        const withLink = approval ? describeGrants(granted) : null;
+        if (withLink && withLink !== line) log(withLink);
+      });
     },
     (e) => {
       log(`bot lookup skipped: ${e?.code ?? e?.name ?? "error"}`);
@@ -90,7 +97,8 @@ function startServing(granted, grantDeps) {
   // The runner has always read the neutral roster path, so it takes no older fallback (legacy: false).
   const HERDR_ROSTER = resolveHerdrSeatsFile({ config, log, legacy: false });
   const notifyOperator = makeOperatorNotifier({ script: resolveNotifyScript({ config, log }) });
-  service = createSeatlink({ config, orca, log, herdrUuids: () => herdrServedUuids(HERDR_ROSTER), alerter: makeAlerter({ log, notify: notifyOperator }), ...(lock ? { fence: () => lock.verify() } : {}) });
+  const approvals = grantDeps?.approvals ?? createApprovalCache();
+  service = createSeatlink({ config, orca, log, approvals, listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }), herdrUuids: () => herdrServedUuids(HERDR_ROSTER), alerter: makeAlerter({ log, notify: notifyOperator }), ...(lock ? { fence: () => lock.verify() } : {}) });
   const registry = makeRegistry({ orca });
   // service-status.json for `seatlink doctor` (lib/health.mjs): local, no secrets, written only
   // while this runner serves (not while fenced) and at most once a minute unless a seat changed.

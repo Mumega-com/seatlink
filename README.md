@@ -35,10 +35,10 @@ You need:
 ### 1. Install (2 minutes)
 
 ```sh
-curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.2/mupot-seatlink-0.2.2.tgz
-curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.2/mupot-seatlink-0.2.2.tgz.sha256
-shasum -a 256 -c mupot-seatlink-0.2.2.tgz.sha256     # must print: mupot-seatlink-0.2.2.tgz: OK
-npm install -g --ignore-scripts ./mupot-seatlink-0.2.2.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.5/mupot-seatlink-0.2.5.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.5/mupot-seatlink-0.2.5.tgz.sha256
+shasum -a 256 -c mupot-seatlink-0.2.5.tgz.sha256     # must print: mupot-seatlink-0.2.5.tgz: OK
+npm install -g --ignore-scripts ./mupot-seatlink-0.2.5.tgz
 seatlink version
 ```
 
@@ -66,9 +66,11 @@ It asks a few questions. Press Enter to keep the suggested answer.
 4. It asks mupot whether your computer is approved yet, and which of your bots mupot lets it wake.
    Each approved agent is matched to your Orca bot of the same name (or the bot its runtime label
    names, like *claude-code (Orca bot Juniper)*). It asks only if two bots could match, by name.
-   The first time your computer is not approved yet, so it shows
-   **one code** (your public key): *"Send this code to your admin: …"*. Step-by-step notes for
-   your admin are saved in `~/.config/orca-seatlink/enrollment-request.txt`.
+   The first time your computer is not approved yet, so it shows **a link and a short code**
+   (*"Open this link and sign in to approve this computer…"*, *"Code: XXXX-XXXX"*). Where your mupot
+   has no such link yet, it shows **one code** instead (your public key): *"Send this code to your
+   admin: …"*. Either way, the link or the step-by-step notes for your admin are saved in
+   `~/.config/orca-seatlink/enrollment-request.txt`.
 5. It saves your config, `~/.config/orca-seatlink/fleets.json`.
 6. It installs and starts the **background service**: a LaunchAgent on a Mac, a systemd user
    service on Linux. From now on it runs whenever you are logged in, whether or not Orca is
@@ -77,12 +79,42 @@ It asks a few questions. Press Enter to keep the suggested answer.
 Seatlink says "running" only when your Mac or Linux service manager confirms it. If it can't
 install the service, it says why and what to do; your answers are saved either way.
 
-**Send the code to your mupot admin.** It is your public key: safe to share, and all they need
-from you.
+**Open the link** (see step 3). If your mupot shows no link, send the code it shows to your mupot
+admin instead. It is your public key: safe to share, and all they need from you.
 
-### 3. Approvals to expect (your admin, a few minutes)
+### 3. Approvals
 
-Your admin does this once for your computer, from their own mupot sign-in:
+**Open the link, sign in, and tap Approve.** `seatlink init` (and `seatlink doctor`, and the
+background service in its log while it waits) shows:
+
+```
+Open this link and sign in to approve this computer. If you can't approve it, send the link to your company's admin.
+Code: XXXX-XXXX (the page shows the same code)
+https://…/computers/approve/creq_…
+```
+
+1. Open the link in your browser and sign in to mupot.
+2. Check that the code on the page is the same as the one seatlink showed. If it is not, stop:
+   the link is not for this computer.
+3. Tap **Approve**. That approves this computer and its bots in one go.
+
+If you can't approve it yourself, send the link to your company's admin: it is the same link, and
+it holds nothing secret (it only lets a signed-in person look at the request). Nothing else to send
+and nothing to type. Seatlink keeps checking by itself and starts waking your bots once it is
+approved. The link works for 24 hours; the background service makes a new one by itself if it runs
+out, and `seatlink doctor` shows the current one. Seatlink only shows a link on your mupot's own
+address. If it says the code from mupot is not the one it worked out, no link is shown: the
+workspace name in your config (or the mupot server) is wrong.
+
+**What mupot is told.** To make the link, seatlink sends mupot this computer's name and the names of
+the Orca bots it is set up to wake (every bot on the computer, until you have chosen some; 16 at
+most), signed with this computer's key. It says which names it sent. If Orca is not running, seatlink
+sends nothing.
+
+**If there is no link** (an older mupot, or one with this switched off), your admin does it by hand.
+Seatlink then shows the code to send them, and saves step-by-step notes in
+`~/.config/orca-seatlink/enrollment-request.txt` (the notes also carry the link, when there is one,
+above the admin steps). Your admin does this once for your computer, from their own mupot sign-in:
 
 1. Creates your host: a small mupot agent in your squad.
 2. Ties it to a member and registers your code (public key) on it, so mupot can tell your

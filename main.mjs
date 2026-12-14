@@ -21,9 +21,14 @@
 
 import crypto from "node:crypto";
 import { createSeatlink } from "./lib/service.mjs";
-import { makeOrca } from "./lib/orca.mjs";
+import { listBots } from "./lib/setup/init.mjs";
+import { runCommand } from "./lib/setup/version.mjs";
+import { makeOrca, resolveOrcaCli } from "./lib/orca.mjs";
 import { LOG_FILE, appendLine, loadConfig } from "./lib/state.mjs";
 import { makeServeLock, guardServe, serveMode, serveLockEnabled } from "./lib/serve-lock.mjs";
+
+// The Orca bots on this computer, for the approval request (the real names, never seat labels).
+const orcaBots = () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() });
 
 // The current activation in this JS realm, shared across re-imports of this module.
 const REALM = (globalThis[Symbol.for("mupot-seatlink.activation")] ??= { current: null, tail: null });
@@ -69,7 +74,7 @@ function start(act, config, log) {
   if (!serveLockEnabled(config)) {
     // Default (no "serve_lock": true): serve exactly as 0.1.12, with no lock file and no mutex.
     try {
-      act.service = createSeatlink({ config, orca: makeOrca(), log });
+      act.service = createSeatlink({ config, orca: makeOrca(), log, listBots: orcaBots });
     } catch (e) {
       act.idleReason = `start failed (${e.message})`;
       log(`start failed: ${e.message}`);
@@ -86,7 +91,7 @@ function start(act, config, log) {
     log,
     onServe: () => {
       try {
-        act.service = createSeatlink({ config, orca: makeOrca(), log, fence: () => lock.verify() });
+        act.service = createSeatlink({ config, orca: makeOrca(), log, listBots: orcaBots, fence: () => lock.verify() });
       } catch (e) {
         // Never sit on the lock without serving.
         act.idleReason = `start failed (${e.message})`;

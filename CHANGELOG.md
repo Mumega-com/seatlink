@@ -10,6 +10,84 @@ without `config_version` is version 1. A future format change will upgrade old f
 (the file on disk is only rewritten when you run a command that says so), and a config written by a
 newer seatlink is refused with a plain message instead of being misread.
 
+## [0.2.5] — 2026-12-14
+
+You can approve a computer and its bots from one link. No more sending a code to an admin and waiting.
+
+### What changes for you
+- **An approval link instead of "send this code to your admin".** When mupot does not know this
+  computer yet, `seatlink init`, `seatlink doctor` and the background service ask mupot for an approval
+  link and show it. You see these words, then a short code and the link on a line of its own:
+
+  > Open this link and sign in to approve this computer. If you can't approve it, send the link to your company's admin.
+
+  Open the link, sign in, check that the code on the page is the same as the one seatlink showed
+  (`Code: XXXX-XXXX`), and tap Approve. Seatlink keeps checking by itself and starts waking your bots
+  once the computer is approved. The link works for 24 hours; the background service asks for a new one
+  by itself when it runs out, and `seatlink doctor` always shows the current one. (Whether a person may
+  approve their own computer is up to your mupot, so the words are true either way.)
+- **Seatlink checks the code for you.** It works the short code out itself from the workspace name and
+  this computer's public key. If mupot's code differs, seatlink shows neither link nor code and says the
+  workspace name in your config, or the mupot server, is wrong. A link is shown only when it is on exactly
+  the mupot address in your config.
+- **It says what it sent.** To make the link, seatlink sends mupot this computer's name and the names of
+  the Orca bots it is set up to wake (`init --bot Juniper=…` sends only Juniper; before you have chosen
+  any, every bot on the computer; 16 at most), signed with this computer's key. The screen lists the
+  names. If Orca is not running, nothing is sent.
+- **`enrollment-request.txt` starts with the link**, with the admin's step-by-step notes below it for a
+  mupot that cannot make links. The README's step 3, "Approvals", leads with the link too.
+- **An older mupot works as before.** If your mupot has no approval links yet (or has them switched off),
+  seatlink shows the old text ("Send this code to your admin: …") and the same notes file, and asks again
+  only once an hour. Other refusals (clock off, mupot busy, bad request) are said in plain words and fall
+  back to the same text.
+- **Starting is never delayed by it.** The request has a 15-second limit, and the background service
+  starts waking your bots without waiting for the answer.
+
+### Upgrading
+`seatlink update` (it restarts the background service). Nothing in your config changes. If this computer is
+already approved you will not see a link.
+
+## [0.2.4] — included in 0.2.5
+
+A finished flight no longer lands as failed on a computer whose bots sign in through their harness.
+
+### Fixed
+- **The check of a flight's work no longer needs a seat token.** When an Orca worker ends with no
+  result, seatlink looks at the flight's mupot task(s) before it reports the flight failed. 0.2.3 did
+  that with the seat's token file, which bots that sign in through their harness do not have, so a
+  flight whose work was approved could still land failed. Now seatlink asks mupot's host-signed
+  `POST /api/fleet/flights/task-status` (mupot #2608), with the key it already uses to report flights:
+  no token file and no new grant. Every task complete → the flight lands **succeeded**. Any task in
+  review (or done or approved but still without its approving verdict) → seatlink **waits** (30 seconds,
+  doubling to 10 minutes, even after the worker leaves Orca's list). A flight mupot already landed, failed
+  or cancelled → nothing more is sent. A read error, an answer seatlink cannot trust, or any task open,
+  in progress, blocked or rejected → the flight lands **failed**, as before. If mupot refuses a failed
+  land because every task is already complete (409 `flight_tasks_complete`), seatlink lands it
+  **succeeded** instead. The token-file reader is removed.
+
+### Upgrading
+Nothing to change. You need a mupot that has the task-status route (mupot #2608); on an older one the
+check fails closed and the flight lands failed, as before 0.2.3.
+
+## [0.2.3] — included in 0.2.5
+
+A flight whose work was approved no longer lands as failed.
+
+### Fixed
+- **A worker that ends with no result is checked against its mupot task before the flight lands
+  failed.** A worker that ends after its report, a workspace cleanup or an Orca restart can leave the
+  Orca worker reading `failed` with no outcome; seatlink then reported the flight failed after the grace
+  period, even when its task had already been approved. Now, once that state has held past
+  `flight_failed_grace_ms`, seatlink reads the flight's mupot task(s): every task approved → the flight
+  lands **succeeded**; some in review (the rest approved) → it **waits** (re-read after 30 seconds,
+  doubling to 10 minutes, even after the worker leaves Orca's list) and lands by the verdict; rejected,
+  any other status, a read error or no token → it lands **failed** as before, with the reason in the log.
+  The flight's task ids are now saved in `flights.json`; a flight saved before this version takes them
+  from its Orca task text.
+
+### Upgrading
+Nothing to change. (0.2.4 replaced how the tasks are read; see above.)
+
 ## [0.2.2] — 2026-12-04
 
 A guest never types or sees an id: not the host's, not a bot's agent.
@@ -57,7 +135,7 @@ A guest never types or sees an id: not the host's, not a bot's agent.
 - mupot with mupot#2582 for the lookup. An older mupot answers 404: seatlink waits and says so;
   `--host-id` still finishes a setup by hand.
 
-## [0.2.1] — 2026-12-02
+## [0.2.1] — unreleased
 
 The first public release of [Mumega-com/seatlink](https://github.com/Mumega-com/seatlink) (MIT).
 It includes everything listed under 0.2.0, which was merged but never published.

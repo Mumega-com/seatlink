@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { createSeatlink } from "../lib/service.mjs";
 import { makeFlightReporter } from "../lib/flights.mjs";
 
-// PR #35 Codex P2 at bbe957d3 (service.mjs:316): a clean stop drains flight ticks before the serve
+// PR #35 review finding (service.mjs): a clean stop drains flight ticks before the serve
 // lock is released, and a tick that outlives its lock neither calls Mupot nor writes flights.json.
 
 const deferred = () => { let resolve; const promise = new Promise((r) => { resolve = r; }); return { promise, resolve }; };

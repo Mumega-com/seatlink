@@ -183,7 +183,7 @@ test("P2-1: pid 1 / EPERM with a different start time (same format) is dead", ()
 });
 
 // ── P2-b: missing identity + live pid = live ───────────────────────────────────────────────
-test("P2-b: a live pid whose lock has no start time (an 8d764088 lock, or null from a failed read) is respected", async () => {
+test("P2-b: a live pid whose lock has no start time (a lock from an older version, or null from a failed read) is respected", async () => {
   const s = sleeper();
   try {
     await waitFor(() => processStartTime(s.pid) !== null);
@@ -199,7 +199,7 @@ test("P2-b: a live pid whose lock has no start time (an 8d764088 lock, or null f
   }
 });
 
-test("P2-b: a start time recorded in another format (e.g. the local-time lstart: of ffa7828d) is respected, not read as reuse", async () => {
+test("P2-b: a start time recorded in another format (e.g. an older version's local-time lstart: format) is respected, not read as reuse", async () => {
   const s = sleeper();
   try {
     await waitFor(() => processStartTime(s.pid) !== null);
@@ -572,7 +572,7 @@ test("guardServe: an acquire that throws (EACCES) never throws out and is retrie
   assert.ok(logs.some((m) => /retry in/.test(m)));
 });
 
-// ── final push: the X/Y/Q two-holder race (adversarial, 9afa4c5c) ───────────────────────────
+// ── final push: the X/Y/Q two-holder race (adversarial review) ───────────────────────────
 // A fs whose hooks run at chosen calls: { when(prop, args, n) -> bool, before?: fn, after?: fn }.
 const scripted = (hooks) => {
   const counts = {};
@@ -668,7 +668,7 @@ test("default config (no serve_lock): the real run-headless.mjs creates no lock 
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir, "serve.lock"), "utf8")).token, "t", "default never touches a lock");
 });
 
-// PR #35 Codex P2s at bbe957d3 on lib/serve-lock.mjs.
+// PR #35 review findings on lib/serve-lock.mjs.
 const readFails = (code = "EIO") => new Proxy(fs, {
   get(target, prop) {
     const v = target[prop];

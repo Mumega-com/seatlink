@@ -14,7 +14,7 @@ process.umask(0o077); // token files must not be group/world readable (readToken
 const TMP = fs.mkdtempSync(path.join(process.env.TMPDIR || os.tmpdir(), "sse-retry-"));
 const tokenFile = path.join(TMP, "token");
 fs.writeFileSync(tokenFile, "test-fixture-only");
-const spec = { seat: "bravo", mupot_agent_id: "a9423609", mupot_token_file: tokenFile, auth_mode: "bearer" };
+const spec = { seat: "bravo", mupot_agent_id: "5eed00c2", mupot_token_file: tokenFile, auth_mode: "bearer" };
 
 const refused = (status) => ({ status, ok: false });
 // A 200 stream that delivers `frames` then stays open until the signal aborts (like a live SSE).
