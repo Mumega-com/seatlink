@@ -8,7 +8,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { computerCode, approvalBots, approvalBotNames, approvalName, canonicalApprovalMessage, requestApproval, createApprovalCache, waitingWordsFor, approvalLines, APPROVE_WORDING, APPROVAL_SIG_DOMAIN } from "../lib/approval-link.mjs";
+import { computerCode, approvalBots, approvalBotNames, approvalName, canonicalApprovalMessage, requestApproval, createApprovalCache, waitingWordsFor, approvalLines, approvalNote, approvalLogLine, makeApprovalReasonLog, APPROVE_WORDING, APPROVAL_SIG_DOMAIN } from "../lib/approval-link.mjs";
 import { waitForHostId, waitingWords } from "../lib/host-identity.mjs";
 import { createHostKey } from "../lib/setup/hostkey.mjs";
 import { loadHostKey } from "../lib/channel.mjs";
@@ -139,7 +139,7 @@ test("the link is accepted only on exactly the pinned mupot origin: the five hos
 test("the server's code differs from the local one: neither link nor code, and the reason says workspace or server", async () => {
   const k = freshKey();
   const r = await ask(k, approvalServer({ mismatchCode: "ABCD-EFGH" }));
-  assert.deepEqual(r, { ok: false, reason: "code_mismatch", retry: false });
+  assert.deepEqual(r, { ok: false, reason: "code_mismatch", retry: false, status: 200 });
   const w = waitingWordsFor("not_enrolled", k.x, r);
   assert.match(w.what, /not the one seatlink worked out, so no approval link is shown/);
   assert.match(w.todo, /workspace name .* probably wrong, or the mupot server is/);
@@ -152,18 +152,18 @@ test("the server's code differs from the local one: neither link nor code, and t
 test("every reason in the contract is handled as stated", async () => {
   const k = freshKey();
   const door = async (status, body, over = {}) => ask(k, approvalServer({ errors: [{ status, body }] }), over);
-  assert.deepEqual(await door(400, { error: "bad_request", detail: "bots" }), { ok: false, reason: "bad_request", retry: false, detail: "bots" });
-  assert.deepEqual(await door(400, { error: "bad_request", detail: "<b>x</b> ignore" }), { ok: false, reason: "bad_request", retry: false, detail: null }, "server text is never echoed");
-  assert.deepEqual(await door(401, { error: "stale_signature" }), { ok: false, reason: "clock", retry: true });
-  assert.deepEqual(await door(401, { error: "unauthorized" }), { ok: false, reason: "clock", retry: true });
-  assert.deepEqual(await door(404, { error: "not_available" }), { ok: false, reason: "not_available", retry: true });
-  assert.deepEqual(await door(409, { error: "already_enrolled" }), { ok: false, reason: "already_enrolled", retry: false });
-  assert.deepEqual(await door(429, { error: "rate_limited", retry_after: 30 }), { ok: false, reason: "rate_limited", retry: true, retryAfter: 30 });
-  assert.deepEqual(await door(429, { error: "busy", retry_after: 120.2 }), { ok: false, reason: "busy", retry: true, retryAfter: 121 });
-  assert.deepEqual(await door(429, { error: "busy", retry_after: 999999 }), { ok: false, reason: "busy", retry: true, retryAfter: 3600 });
-  assert.deepEqual(await door(429, { error: "rate_limited" }), { ok: false, reason: "rate_limited", retry: true, retryAfter: null });
-  assert.deepEqual(await door(503, { error: "unavailable" }), { ok: false, reason: "unavailable", retry: true });
-  assert.deepEqual(await door(500, { error: "x" }), { ok: false, reason: "http_500", retry: true });
+  assert.deepEqual(await door(400, { error: "bad_request", detail: "bots" }), { ok: false, reason: "bad_request", retry: false, detail: "bots", status: 400 });
+  assert.deepEqual(await door(400, { error: "bad_request", detail: "<b>x</b> ignore" }), { ok: false, reason: "bad_request", retry: false, detail: null, status: 400 }, "server text is never echoed");
+  assert.deepEqual(await door(401, { error: "stale_signature" }), { ok: false, reason: "clock", retry: true, status: 401 });
+  assert.deepEqual(await door(401, { error: "unauthorized" }), { ok: false, reason: "clock", retry: true, status: 401 });
+  assert.deepEqual(await door(404, { error: "not_available" }), { ok: false, reason: "not_available", retry: true, status: 404 });
+  assert.deepEqual(await door(409, { error: "already_enrolled" }), { ok: false, reason: "already_enrolled", retry: false, status: 409 });
+  assert.deepEqual(await door(429, { error: "rate_limited", retry_after: 30 }), { ok: false, reason: "rate_limited", retry: true, retryAfter: 30, status: 429 });
+  assert.deepEqual(await door(429, { error: "busy", retry_after: 120.2 }), { ok: false, reason: "busy", retry: true, retryAfter: 121, status: 429 });
+  assert.deepEqual(await door(429, { error: "busy", retry_after: 999999 }), { ok: false, reason: "busy", retry: true, retryAfter: 3600, status: 429 });
+  assert.deepEqual(await door(429, { error: "rate_limited" }), { ok: false, reason: "rate_limited", retry: true, retryAfter: null, status: 429 });
+  assert.deepEqual(await door(503, { error: "unavailable" }), { ok: false, reason: "unavailable", retry: true, status: 503 });
+  assert.deepEqual(await door(500, { error: "x" }), { ok: false, reason: "http_500", retry: true, status: 500 });
   // Not a door at all: an HTML page, or a redirect to a sign-in page.
   assert.equal((await ask(k, { fetchImpl: async () => json(200, "<html></html>", "text/html") })).reason, "not_available");
   assert.equal((await ask(k, { fetchImpl: async () => new Response(null, { status: 302, headers: { location: "https://evil.example/" } }) })).reason, "not_available");
@@ -255,8 +255,13 @@ test("words: with a link they lead with it, the code and who can approve; every 
   assert.match(approvalLines(a, { service: true }).join("\n"), /seatlink makes a new one when it ends/);
   assert.match(waitingWordsFor("not_enrolled", k.x, a, { service: true }).todo, /seatlink makes a new one when it ends/);
   const today = waitingWords("not_enrolled", k.x);
-  for (const approval of [null, undefined, { ok: false, reason: "not_available", retry: true }, { ok: false, reason: "already_enrolled", retry: false }, { ok: false, reason: "transport", retry: true }]) {
-    assert.deepEqual(waitingWordsFor("not_enrolled", k.x, approval), today);
+  for (const approval of [null, undefined]) assert.deepEqual(waitingWordsFor("not_enrolled", k.x, approval), today);
+  // Every refusal keeps today's words first (the admin code stays as the last resort) and adds its own reason (0.2.6).
+  for (const approval of [{ ok: false, reason: "not_available", retry: true }, { ok: false, reason: "already_enrolled", retry: false }, { ok: false, reason: "transport", retry: true }]) {
+    const w2 = waitingWordsFor("not_enrolled", k.x, approval);
+    assert.equal(w2.what, today.what);
+    assert.ok(w2.todo.startsWith(today.todo), "the admin code is still there, first");
+    assert.ok(w2.note && w2.todo.includes(w2.note));
   }
   assert.deepEqual(waitingWordsFor("clock", k.x, a), waitingWords("clock", k.x), "only not_enrolled changes");
   assert.match(waitingWordsFor("not_enrolled", k.x, { ok: false, reason: "bad_request", detail: "bots" }).note, /did not take the approval-link request \(bots\)/);
@@ -597,15 +602,17 @@ test("Orca down: no caller sends a request (service, grant-watch, doctor), and i
     await svc.stop();
   }
   assert.equal(doorCalls(srv).length, 0, "the service sends nothing while Orca cannot be listed");
-  assert.ok(logs.some((l) => l.includes("Waiting for mupot to approve this computer.") && l.includes(b.x)), "and says today's words");
+  assert.ok(logs.some((l) => l.includes("Waiting for mupot to approve this computer.") && l.includes("Run seatlink doctor to see the code")), "and says today's words, without the code");
+  assert.ok(!logs.some((l) => l.includes(b.x)), "no log line holds the admin code");
   // grant-watch
   const g = guestHome();
   const r = await resolveGrantedSeats({ config: JSON.parse(fs.readFileSync(g.cfgFile, "utf8")), host: "testbox", fetchImpl: srv.fetchImpl, listBots: async () => ({ ok: false }) });
   assert.equal(r.state, "waiting");
+  assert.equal(r.approval.reason, "no_bot_list");
   assert.equal(doorCalls(srv).length, 0);
   const thrown = await resolveGrantedSeats({ config: JSON.parse(fs.readFileSync(g.cfgFile, "utf8")), host: "testbox", fetchImpl: srv.fetchImpl, listBots: async () => { throw new Error("x"); } });
   assert.equal(thrown.state, "waiting");
-  assert.equal(thrown.approval, null);
+  assert.equal(thrown.approval.reason, "no_bot_list", "nothing sent, and the answer says why");
   assert.equal(doorCalls(srv).length, 0);
   // doctor with `orca bot list` failing
   const d = guestHome({ seats: true });
@@ -718,4 +725,342 @@ test("the watch logs the link once when it was already logged in the background,
     await watchGrants({ config, current: cur, ...deps, log: (l) => logs.push(l), onChange: async () => {}, signal: ac.signal, sleep: async () => { if (++n === 2) ac.abort(); } });
     assert.equal(logs.length, logged ? 0 : 1, `logged=${logged}`);
   }
+});
+
+// ── 0.2.6: no refusal is silent ──────────────────────────────────────────────────────────────
+// Each refusal says why there is no link and what to do, keeps the admin code as the last resort,
+// and the service writes one log line per change of reason. Nothing secret is ever in those lines.
+
+const REFUSALS = {
+  unavailable: { reason: "unavailable", status: 503 },
+  http_502: { reason: "http_502", status: 502 },
+  transport: { reason: "transport" },
+  already_enrolled: { reason: "already_enrolled", status: 409 },
+  bad_request: { reason: "bad_request", status: 400, detail: "bots" },
+  malformed: { reason: "malformed", status: 200 },
+  not_available: { reason: "not_available", status: 404 },
+  busy: { reason: "busy", status: 429, retryAfter: 45 },
+  rate_limited: { reason: "rate_limited", status: 429, retryAfter: null },
+  clock: { reason: "clock", status: 401 },
+  replay: { reason: "replay", status: 409 },
+  no_bot_list: { reason: "no_bot_list" },
+  no_bots: { reason: "no_bots" },
+  http_418: { reason: "http_418", status: 418 },
+};
+
+test("0.2.6 words: every refusal has its own reason and next step, and the admin code stays as the last resort", () => {
+  const x = "THE-PUBLIC-CODE";
+  const keyFile = "/home/guest/.config/orca-seatlink/host-key.jwk";
+  const today = waitingWords("not_enrolled", x);
+  const notes = new Map();
+  for (const [name, r] of Object.entries(REFUSALS)) {
+    for (const service of [false, true]) {
+      const w = waitingWordsFor("not_enrolled", x, { ok: false, retry: true, ...r }, { service, keyFile });
+      assert.equal(w.what, today.what, name);
+      assert.ok(w.todo.startsWith(today.todo), `${name}: the admin code is still the first thing said`);
+      assert.ok(w.todo.includes(x), name);
+      assert.ok(w.note && w.todo.includes(w.note), name);
+      if (!service) notes.set(name, w.note);
+    }
+  }
+  notes.delete("http_502"); // the same words as a 503: both are "server error"
+  assert.equal(new Set(notes.values()).size, notes.size, "no two other refusals share one text");
+  const n = (r, o) => approvalNote({ ok: false, retry: true, ...REFUSALS[r], ...o }, o?.opts ?? {});
+  // server error: 503 and any other 5xx say the same thing, ask again by themselves in the service
+  for (const r of ["unavailable", "http_502"]) {
+    assert.match(n(r), /could not make an approval link just now \(server error\)/);
+    assert.match(n(r), /"approval link: server error"/);
+    assert.match(approvalNote({ ok: false, ...REFUSALS[r] }, { service: true }), /Seatlink will ask again by itself/);
+    assert.match(approvalNote({ ok: false, ...REFUSALS[r] }), /Run seatlink doctor again in a few minutes/);
+  }
+  assert.match(approvalNote({ ok: false, ...REFUSALS.transport }, { service: true }), /could not reach mupot.*internet connection.*try again by itself/);
+  assert.match(approvalNote({ ok: false, ...REFUSALS.already_enrolled }, { keyFile }), new RegExp(`already has this computer's key but is not accepting it, so it cannot make a link\\. Ask your admin to fix that host, or move ${keyFile.replace(/\./g, "\\.")} aside and run seatlink init again for a new key`));
+  assert.match(approvalNote({ ok: false, ...REFUSALS.already_enrolled }), /move this computer's key file aside/);
+  assert.match(n("bad_request"), /did not take the approval-link request \(bots\).*Update Seatlink/);
+  assert.match(n("malformed"), /not one this seatlink understands.*Update Seatlink/);
+  assert.match(n("not_available"), /does not offer approval links yet, or has them switched off.*Send the code to your admin/);
+  assert.match(approvalNote({ ok: false, ...REFUSALS.busy }, { service: true }), /seatlink asks again in 45 seconds/);
+  assert.match(approvalNote({ ok: false, ...REFUSALS.rate_limited }, { service: true }), /seatlink asks again in a few minutes/);
+  assert.match(approvalNote({ ok: false, ...REFUSALS.rate_limited }), /try again in a few minutes/);
+  assert.match(n("no_bot_list"), /could not read the list of Orca bots/);
+  assert.match(n("http_418"), /does not know \(http_418\).*"approval link: http_418"/);
+  // already explained, and unchanged
+  assert.match(n("clock"), /clock is right/);
+  assert.equal(waitingWordsFor("not_enrolled", x, { ok: false, reason: "code_mismatch" }).mismatch, true);
+  assert.equal(approvalNote({ ok: false, reason: "code_mismatch" }).includes(x), false);
+  assert.equal(approvalNote({ ok: true }), null);
+  assert.equal(approvalNote(null), null);
+  // only not_enrolled carries the approval words
+  assert.deepEqual(waitingWordsFor("clock", x, { ok: false, ...REFUSALS.unavailable }), waitingWords("clock", x));
+});
+
+test("0.2.6 log line: `approval link not made: <reason> (HTTP <status>)`, `approval link not asked: <why>`, once per change of reason", () => {
+  assert.equal(approvalLogLine({ ok: false, ...REFUSALS.unavailable }), "approval link not made: unavailable (HTTP 503)");
+  assert.equal(approvalLogLine({ ok: false, ...REFUSALS.already_enrolled }), "approval link not made: already_enrolled (HTTP 409)");
+  assert.equal(approvalLogLine({ ok: false, ...REFUSALS.transport }), "approval link not made: transport (HTTP none)");
+  assert.equal(approvalLogLine({ ok: false, ...REFUSALS.no_bot_list }), "approval link not asked: Orca's bots could not be listed");
+  assert.equal(approvalLogLine({ ok: false, ...REFUSALS.no_bots }), "approval link not asked: no Orca bot to name");
+  assert.equal(approvalLogLine({ ok: true, url: "https://mupot.mumega.com/x" }), null);
+  assert.equal(approvalLogLine(null), null);
+  const lines = [];
+  const say = makeApprovalReasonLog((l) => lines.push(l));
+  const A = { ok: false, ...REFUSALS.unavailable };
+  const B = { ok: false, ...REFUSALS.already_enrolled };
+  for (const a of [A, A, A, null, A, B, B, A]) say(a);
+  assert.deepEqual(lines, ["approval link not made: unavailable (HTTP 503)", "approval link not made: already_enrolled (HTTP 409)", "approval link not made: unavailable (HTTP 503)"]);
+  // a link in between resets it: the same refusal after a link is news again
+  const lines2 = [];
+  const say2 = makeApprovalReasonLog((l) => lines2.push(l));
+  for (const a of [A, A, { ok: true, url: "https://x/y" }, A, A]) say2(a);
+  assert.equal(lines2.length, 2);
+});
+
+test("0.2.6 log lines hold no key, nonce, signature, link or code, whatever the door says", async () => {
+  const k = freshKey();
+  const priv = JSON.parse(fs.readFileSync(k.file, "utf8")).d;
+  const lines = [];
+  const say = makeApprovalReasonLog((l) => lines.push(l));
+  const refusals = [[400, { error: "bad_request", detail: "sig" }], [401, { error: "unauthorized" }], [404, { error: "not_available" }], [409, { error: "already_enrolled" }], [429, { error: "busy", retry_after: 9 }], [503, { error: "unavailable" }], [500, { error: "boom", nonce: "N0NCE", url: "https://mupot.mumega.com/computers/approve/creq_secret" }]];
+  const seen = [];
+  for (const [status, body] of refusals) {
+    const srv = approvalServer({ errors: [{ status, body }] });
+    const a = await ask(k, srv);
+    say(a);
+    seen.push(srv.calls[0].body);
+  }
+  const bad = await ask(k, { fetchImpl: async () => { throw new Error(`ECONNRESET ${k.x}`); } });
+  say(bad);
+  const mism = approvalServer({ mismatchCode: "ABCD-EFGH" });
+  say(await ask(k, mism));
+  say(await ask(k, approvalServer())); // a link: no line
+  const ok = await ask(k, approvalServer());
+  assert.equal(ok.ok, true);
+  assert.ok(lines.length >= 8, lines.join("\n"));
+  const secrets = [priv, k.x, ok.url, ok.code, "ABCD-EFGH", "creq_", "N0NCE", ...seen.flatMap((b) => [b.nonce, b.sig])];
+  for (const l of lines) {
+    assert.match(l, /^approval link not (made: [a-z0-9_]+ \(HTTP (\d{3}|none)\)|asked: .+)$/, l);
+    for (const sec of secrets) assert.ok(!l.includes(sec), `${l} holds ${sec}`);
+  }
+});
+
+// A service whose door answers 503 three times, then 409 already_enrolled: the log says each
+// reason once, not on every retry; the waiting line names the key file; no link text appears.
+test("0.2.6 the service (hand-made fleet, no host id): one `approval link not made` line per change of reason, not per retry", async () => {
+  const b = guestHome({ seats: true });
+  const srv = approvalServer({ registered: {}, errors: [503, 503, 503].map((status) => ({ status, body: { error: "unavailable" } })).concat([{ status: 409, body: { error: "already_enrolled" } }]) });
+  const logs = [];
+  const orca = { listTerminals: async () => [], sendPrompt: async () => ({ accepted: true }), isIdle: async () => true, send: async () => ({ ok: true }) };
+  const config = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
+  let polls = 0;
+  const svc = createSeatlink({
+    config: { ...config, channel_keepalive_ms: 0, stream_watch_ms: 0 }, orca, registry: makeRegistry({ orca, file: path.join(tmp(), "registry.json") }),
+    state: { getCursor: () => 0, setCursor: () => {}, receipt: () => {} }, host: "testbox", log: (l) => logs.push(l), herdrRunning: () => false,
+    fetchImpl: srv.fetchImpl, WebSocketImpl: class { addEventListener() {} send() {} close() {} },
+    hostIdOptions: { sleep: () => (++polls <= 6 ? Promise.resolve() : new Promise(() => {})) },
+    listBots: async () => ({ ok: true, bots: [OTHER_BOT, ORCA_BOT] }),
+  });
+  await svc.start();
+  for (let i = 0; i < 200; i++) await new Promise((r) => setImmediate(r));
+  assert.ok(doorCalls(srv).length >= 4, `the door was asked ${doorCalls(srv).length} times`);
+  assert.deepEqual(logs.filter((l) => l.includes("approval link not")), ["approval link not made: unavailable (HTTP 503)", "approval link not made: already_enrolled (HTTP 409)"], logs.join("\n"));
+  const enrolled = logs.find((l) => l.includes("not accepting it"));
+  assert.ok(enrolled?.includes(b.kf), "the waiting line names this computer's key file");
+  assert.ok(!enrolled.includes(b.x), "the log line never holds the admin code");
+  assert.ok(enrolled.includes("Run seatlink doctor to see the code to send your admin"), "it says where to read it instead");
+  assert.ok(!logs.some((l) => l.includes(b.x)), "no line of the log holds the admin code");
+  assert.ok(logs.find((l) => l.includes("server error"))?.includes('"approval link: server error"'));
+  await svc.stop();
+});
+
+test("0.2.6 the service logs `approval link not asked` when orca bot list fails or throws, once, and nothing is sent", async () => {
+  for (const listBots of [async () => ({ ok: false }), async () => { throw new Error("orca down"); }]) {
+    const b = guestHome({ seats: true });
+    const srv = approvalServer({ registered: {} });
+    const logs = [];
+    const orca = { listTerminals: async () => [], sendPrompt: async () => ({ accepted: true }), isIdle: async () => true, send: async () => ({ ok: true }) };
+    const config = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
+    let polls = 0;
+    const svc = createSeatlink({
+      config: { ...config, channel_keepalive_ms: 0, stream_watch_ms: 0 }, orca, registry: makeRegistry({ orca, file: path.join(tmp(), "registry.json") }),
+      state: { getCursor: () => 0, setCursor: () => {}, receipt: () => {} }, host: "testbox", log: (l) => logs.push(l), herdrRunning: () => false,
+      fetchImpl: srv.fetchImpl, WebSocketImpl: class { addEventListener() {} send() {} close() {} },
+      hostIdOptions: { sleep: () => (++polls <= 4 ? Promise.resolve() : new Promise(() => {})) }, listBots,
+    });
+    await svc.start();
+    for (let i = 0; i < 150; i++) await new Promise((r) => setImmediate(r));
+    assert.equal(doorCalls(srv).length, 0, "nothing sent while Orca cannot be listed");
+    assert.deepEqual(logs.filter((l) => l.includes("approval link not")), ["approval link not asked: Orca's bots could not be listed"], logs.join("\n"));
+    await svc.stop();
+  }
+});
+
+test("0.2.6 grant-watch + runner: the first refusal is logged once and the watch does not repeat it on every poll", async () => {
+  const b = guestHome();
+  const srv = approvalServer({ errors: [503, 503, 503, 503].map((status) => ({ status, body: { error: "unavailable" } })) });
+  const config = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
+  const deps = { host: "testbox", fetchImpl: srv.fetchImpl, listBots: async () => ({ ok: true, bots: [ORCA_BOT] }), approvals: createApprovalCache() };
+  const cur = await resolveGrantedSeats({ config, ...deps, deferApproval: true });
+  cur.approval = await cur.approvalPending;
+  assert.equal(cur.approval.reason, "unavailable");
+  const logs = [];
+  const reasonLog = makeApprovalReasonLog((l) => logs.push(l)); // the runner's, shared with the watch
+  reasonLog(cur.approval);
+  const ac = new AbortController();
+  let n = 0;
+  await watchGrants({ config, current: cur, ...deps, reasonLog, log: (l) => logs.push(l), onChange: async () => {}, signal: ac.signal, sleep: async () => { if (++n === 4) ac.abort(); } });
+  assert.equal(doorCalls(srv).length, 4, "the door was asked again on each poll");
+  assert.deepEqual(logs, ["approval link not made: unavailable (HTTP 503)"], logs.join("\n"));
+  // a new reason is news; without a shared logger the watch makes its own and still says each change once
+  const srv2 = approvalServer({ errors: [{ status: 503, body: { error: "unavailable" } }, { status: 409, body: { error: "already_enrolled" } }] });
+  const cur2 = await resolveGrantedSeats({ config, ...deps, fetchImpl: srv2.fetchImpl, approvals: createApprovalCache(), deferApproval: true });
+  cur2.approval = await cur2.approvalPending;
+  const logs2 = [];
+  const ac2 = new AbortController();
+  let m = 0;
+  await watchGrants({ config, current: cur2, ...deps, fetchImpl: srv2.fetchImpl, approvals: createApprovalCache(), log: (l) => logs2.push(l), onChange: async () => {}, signal: ac2.signal, sleep: async () => { if (++m === 3) ac2.abort(); } });
+  assert.deepEqual(logs2.filter((l) => l.startsWith("approval link not")), ["approval link not made: already_enrolled (HTTP 409)"], logs2.join("\n"));
+  assert.ok(logs2.some((l) => l.includes("not accepting it") && l.includes(b.kf)));
+});
+
+test("0.2.6 init: when the door says already_enrolled and whoami still says not_enrolled, the reason is kept and printed", async () => {
+  const b = guestHome();
+  let whoamiCalls = 0;
+  const srv = approvalServer({ errors: [{ status: 409, body: { error: "already_enrolled" } }] });
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith("/whoami")) whoamiCalls++;
+    return srv.fetchImpl(url, init);
+  };
+  const io = makeTestIo(["", "", "y"]);
+  assert.equal(await main(["init", "--no-service"], { io, ...cliDeps(b.home, { fetchImpl }) }), 0, io.text());
+  assert.equal(whoamiCalls, 2, "whoami was asked again after the door said already_enrolled");
+  const text = io.text();
+  assert.match(text, /mupot already has this computer's key but is not accepting it, so it cannot make a link/);
+  assert.ok(text.includes(`move ${b.kf} aside and run seatlink init again for a new key`), text);
+  assert.ok(text.includes(`Send this code to your admin: ${b.x}`), "the admin code is the last resort, still shown");
+  assert.doesNotMatch(text, /Open this link/);
+  assert.doesNotMatch(text, /That is all they need from you/, "it does not say that is all when there is more to do");
+});
+
+test("0.2.6 init: a 503 from the door says server error and what to do; transport says check the connection", async () => {
+  for (const [errors, fetchOver, re] of [
+    [[{ status: 503, body: { error: "unavailable" } }], null, /could not make an approval link just now \(server error\).*Run seatlink doctor again in a few minutes.*"approval link: server error"/],
+    [[], async () => { throw new Error("ECONNRESET"); }, /could not reach mupot to ask for an approval link.*internet connection/],
+  ]) {
+    const b = guestHome();
+    const srv = approvalServer({ errors });
+    const fetchImpl = fetchOver ? async (url, init) => (String(url).endsWith("/approval-request") ? fetchOver() : srv.fetchImpl(url, init)) : srv.fetchImpl;
+    const io = makeTestIo(["", "", "y"]);
+    assert.equal(await main(["init", "--no-service"], { io, ...cliDeps(b.home, { fetchImpl }) }), 0, io.text());
+    assert.match(io.text(), re);
+    assert.ok(io.text().includes(`Send this code to your admin: ${b.x}`));
+  }
+});
+
+test("0.2.6 doctor prints the same words as init for already_enrolled, with and without bots in the config", async () => {
+  for (const seats of [false, true]) {
+    const b = guestHome({ seats });
+    const srv = approvalServer({ errors: [{ status: 409, body: { error: "already_enrolled" } }] });
+    const io = makeTestIo();
+    assert.equal(await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 1, io.text());
+    const text = io.text();
+    assert.match(text, /mupot already has this computer's key but is not accepting it, so it cannot make a link/, `seats=${seats}`);
+    assert.ok(text.includes(`move ${b.kf} aside and run seatlink init again for a new key`), `seats=${seats}: ${text}`);
+    assert.ok(text.includes(b.x), "and the admin code");
+  }
+  // and a server error
+  const d = guestHome({ seats: true });
+  const io = makeTestIo();
+  await main(["doctor"], { io, ...cliDeps(d.home, { fetchImpl: approvalServer({ errors: [{ status: 503, body: { error: "unavailable" } }] }).fetchImpl }) });
+  assert.match(io.text(), /\(server error\)/);
+});
+
+test("0.2.6 doctor, Orca down: it says no link was asked and why, instead of the bare admin text", async () => {
+  const b = guestHome({ seats: true });
+  const srv = approvalServer();
+  const down = async () => ({ ok: false, code: 1, stdout: "", stderr: "orca is not running" });
+  const io = makeTestIo();
+  await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl, run: down }) });
+  assert.equal(doorCalls(srv).length, 0);
+  assert.match(io.text(), /could not read the list of Orca bots/);
+});
+
+// ── 0.2.6 fix round 1: a log or a note never holds the admin enrollment code ─────────────────
+// The code (this computer's public key) stays on the screen where a person reads it (init,
+// doctor). A log line, a refusal note and a "reason" line say in words what is wrong instead.
+
+const piecesOf = (x) => [x, x.slice(0, 8), x.slice(-8), x.slice(0, 16), x.slice(-16)];
+
+test("0.2.6 no log line on any refusal path holds the admin code, a piece of it, a hash of it, or the key", async () => {
+  const k = freshKey();
+  const priv = JSON.parse(fs.readFileSync(k.file, "utf8")).d;
+  const hashes = [crypto.createHash("sha256").update(k.x).digest("hex"), crypto.createHash("sha256").update(k.x).digest("base64url"), computerCode("mumega", k.x)];
+  const secrets = [...piecesOf(k.x), priv, ...hashes];
+  const logs = [];
+  const log = (l) => logs.push(l);
+  const orca = { listTerminals: async () => [], sendPrompt: async () => ({ accepted: true }), isIdle: async () => true, send: async () => ({ ok: true }) };
+  const names = [...Object.keys(REFUSALS), "none", "code_mismatch"];
+  const refusalFor = (n) => (n === "none" ? null : n === "code_mismatch" ? { ok: false, reason: "code_mismatch", retry: false, status: 200 } : { ok: false, retry: true, ...REFUSALS[n] });
+  // 1. the service (hand-made fleet, no host id): every refusal, through the real waiting line
+  for (const n of names) {
+    const b = guestHome({ seats: true });
+    // The guest's own key and file are what the service signs with; the secrets above are searched for in ITS key too.
+    const own = [...piecesOf(b.x), JSON.parse(fs.readFileSync(b.kf, "utf8")).d, computerCode("mumega", b.x)];
+    secrets.push(...own);
+    const config = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
+    let polls = 0;
+    const svc = createSeatlink({
+      config: { ...config, channel_keepalive_ms: 0, stream_watch_ms: 0 }, orca, registry: makeRegistry({ orca, file: path.join(tmp(), "registry.json") }),
+      state: { getCursor: () => 0, setCursor: () => {}, receipt: () => {} }, host: "testbox", log, herdrRunning: () => false,
+      fetchImpl: approvalServer({ registered: {} }).fetchImpl, WebSocketImpl: class { addEventListener() {} send() {} close() {} },
+      hostIdOptions: { sleep: () => (++polls <= 2 ? Promise.resolve() : new Promise(() => {})) },
+      approvals: { ask: async () => refusalFor(n) }, listBots: async () => ({ ok: true, bots: [ORCA_BOT] }),
+    });
+    await svc.start();
+    for (let i = 0; i < 80; i++) await new Promise((r) => setImmediate(r));
+    await svc.stop();
+  }
+  // 2. the grant watch / headless runner's line (describe) for every refusal, and the reason line
+  const g = guestHome();
+  secrets.push(...piecesOf(g.x), JSON.parse(fs.readFileSync(g.kf, "utf8")).d, computerCode("mumega", g.x));
+  for (const n of names) {
+    const res = { state: "waiting", reason: "not_enrolled", retry: true, code: g.x, keyFile: g.kf, approval: refusalFor(n) };
+    log(describe(res));
+    makeApprovalReasonLog(log)(refusalFor(n));
+  }
+  // 3. the real watch loop against a door that refuses, and a real door that says already_enrolled
+  const srv = approvalServer({ errors: [{ status: 409, body: { error: "already_enrolled" } }, { status: 503, body: { error: "unavailable" } }] });
+  const cfg = JSON.parse(fs.readFileSync(g.cfgFile, "utf8"));
+  const deps = { host: "testbox", fetchImpl: srv.fetchImpl, listBots: async () => ({ ok: true, bots: [ORCA_BOT] }), approvals: createApprovalCache() };
+  const cur = await resolveGrantedSeats({ config: cfg, ...deps });
+  log(describe(cur));
+  const ac = new AbortController();
+  let n = 0;
+  await watchGrants({ config: cfg, current: cur, ...deps, log, onChange: async () => {}, signal: ac.signal, sleep: async () => { if (++n === 3) ac.abort(); } });
+  // The paths above really wrote lines, with the reasons in words.
+  assert.ok(logs.length > 20, `${logs.length} lines`);
+  assert.ok(logs.some((l) => l.includes("Run seatlink doctor to see the code to send your admin")), "the words say where to read the code");
+  assert.ok(logs.some((l) => l.includes("not accepting it")), "and the reason is in the line");
+  for (const l of logs) for (const sec of secrets) assert.ok(!l.includes(sec), `a log line holds ${sec.slice(0, 6)}…: ${l}`);
+  // and nothing else in the log looks like a key: a 43-character base64url run
+  for (const l of logs) assert.doesNotMatch(l, /[A-Za-z0-9_-]{43}/, l);
+});
+
+test("0.2.6 refusal notes and log-side words never hold the code; the screen still can (init, doctor)", () => {
+  const x = "THE-PUBLIC-CODE-0123456789abcdefghijklmnopqrstuvwxyz";
+  for (const [name, r] of Object.entries(REFUSALS)) {
+    const approval = { ok: false, retry: true, ...r };
+    assert.ok(!(approvalNote(approval, { keyFile: "/k/host-key.jwk" }) ?? "").includes(x), `${name}: the note`);
+    const forLog = waitingWordsFor("not_enrolled", null, approval, { service: true, keyFile: "/k/host-key.jwk" });
+    assert.ok(!JSON.stringify(forLog).includes("null"), `${name}: no stray null`);
+    assert.ok(forLog.todo.includes("Run seatlink doctor to see the code to send your admin"), name);
+    // the screen: the code is the admin fallback, kept
+    assert.ok(waitingWordsFor("not_enrolled", x, approval).todo.includes(x), `${name}: the screen keeps it`);
+  }
+  for (const reason of ["not_enrolled", "not_available", "ambiguous_key"]) {
+    assert.ok(!JSON.stringify(waitingWords(reason, null)).includes("null"), reason);
+    assert.ok(JSON.stringify(waitingWords(reason, x)).includes(x), reason);
+  }
+  // a key file's path is shown, never its contents
+  const w = waitingWordsFor("not_enrolled", null, { ok: false, reason: "already_enrolled" }, { keyFile: "/home/guest/.config/orca-seatlink/host-key.jwk" });
+  assert.ok(w.note.includes("/home/guest/.config/orca-seatlink/host-key.jwk"));
 });

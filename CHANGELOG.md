@@ -10,6 +10,33 @@ without `config_version` is version 1. A future format change will upgrade old f
 (the file on disk is only rewritten when you run a command that says so), and a config written by a
 newer seatlink is refused with a plain message instead of being misread.
 
+## [0.2.6] — 2026-12-14
+
+When seatlink cannot get an approval link, it now says why and what to do, and writes it to the log.
+
+### What changes for you
+- **No silent refusal.** In 0.2.5, when mupot would not make an approval link, seatlink only said
+  "Send this code to your admin" and left no trace in its log. Now `seatlink init`, `seatlink doctor` and
+  the background service say the reason and the next step for each case (a server error, no connection,
+  mupot already holding this computer's key, a request mupot did not accept, a mupot without approval
+  links, a busy mupot, and the cases it already explained). The code for your admin is still shown as the
+  last resort.
+- **A log line for every reason.** The service writes `approval link not made: <reason> (HTTP <status>)`
+  (or `approval link not asked: <why>` when nothing was sent, for example while Orca's bot list cannot
+  be read) once each time the reason changes. Search the log for "approval link". The lines never hold
+  your key, the link or the code.
+- **`already_enrolled` is no longer dropped.** When mupot holds this computer's key but does not accept
+  it, `seatlink init` and `seatlink doctor` say so, and name the key file to move aside for a new key
+  (`seatlink init` then makes one), instead of the plain admin text.
+- **The log never holds the admin code.** The code stays on the screen (`seatlink init`, `seatlink doctor`);
+  the service log says "Run seatlink doctor to see the code to send your admin" instead, on every
+  waiting line. This also applies to the "Waiting for mupot to approve this computer" line 0.2.5 wrote.
+- **README:** a troubleshooting list of every message, what it means and what to do.
+
+### Upgrading
+`seatlink update` (it restarts the background service). Nothing in your config changes. The request
+mupot receives and the retry times are unchanged.
+
 ## [0.2.5] — 2026-12-14
 
 You can approve a computer and its bots from one link. No more sending a code to an admin and waiting.

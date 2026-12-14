@@ -1,4 +1,4 @@
-# mupot-seatlink for Orca (`mumega.mupot-seatlink` 0.2.5)
+# mupot-seatlink for Orca (`mumega.mupot-seatlink` 0.2.6)
 
 Wake an existing background Orca agent when Mupot mail arrives. The default is
 **Option B: harness OAuth for MCP, signed host channel for wake**. Seatlink never

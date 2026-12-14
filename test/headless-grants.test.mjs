@@ -5,6 +5,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { makeApprovalReasonLog } from '../lib/approval-link.mjs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -24,6 +25,7 @@ function runner({ managed = true, granted, changeTo = null }) {
     describeGrants: (g) => (g.approval ? `link: ${g.approval.url}` : 'approved bots found by name: Juniper'),
     watchGrants: async ({ onChange, current }) => { events.push(['watch', current.state]); if (changeTo) await onChange(changeTo); },
     createApprovalCache: () => ({ ask: async () => null }), // 0.2.5: the open approval link, kept in memory
+    makeApprovalReasonLog, // 0.2.6: the real one-line-per-change log
     RESTART_CODE: 76, listBots: async () => ({ ok: true, bots: [] }), runCommand() {}, resolveOrcaCli: () => 'orca', abortableSleep: async () => {},
     fetch: async () => { throw new Error('no network in this fixture'); },
     resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({ alert() {}, clear() {} }),
@@ -41,6 +43,8 @@ function runner({ managed = true, granted, changeTo = null }) {
   return { logs, exits, events, asked, created: () => createdWith };
 }
 
+// The runner's log lines carry a [timestamp] prefix.
+const said = (r) => r.logs.map((l) => l.replace(/^\[[^\]]+\] /, '')).filter((l) => l.startsWith('approval link not'));
 const settle = () => new Promise((r) => setTimeout(r, 20));
 
 test('an init fleet: the runner serves the seats found from the grants, in memory', async () => {
@@ -78,4 +82,24 @@ test('0.2.5: the approval link is asked for in the background: serving starts fi
   release({ ok: true, url: 'https://mupot.mumega.com/computers/approve/creq_x' });
   await settle();
   assert.equal(r.logs.filter((l) => l.includes('link: https://mupot.mumega.com/computers/approve/creq_x')).length, 1);
+});
+
+test('0.2.6: the runner logs why there is no approval link, once per reason, and never the link or the code', async () => {
+  for (const [approval, want] of [
+    [{ ok: false, reason: 'already_enrolled', status: 409 }, 'approval link not made: already_enrolled (HTTP 409)'],
+    [{ ok: false, reason: 'unavailable', status: 503 }, 'approval link not made: unavailable (HTTP 503)'],
+    [{ ok: false, reason: 'no_bot_list' }, "approval link not asked: Orca's bots could not be listed"],
+  ]) {
+    const r = runner({ granted: { state: 'waiting', reason: 'not_enrolled', config: fileConfig, approval: null, approvalPending: Promise.resolve(approval) } });
+    await settle();
+    assert.deepEqual(said(r), [want]);
+  }
+  // a link is not a refusal: no line
+  const ok = runner({ granted: { state: 'waiting', reason: 'not_enrolled', config: fileConfig, approval: null, approvalPending: Promise.resolve({ ok: true, url: 'https://mupot.mumega.com/computers/approve/creq_x', code: 'ABCD-EFGH' }) } });
+  await settle();
+  assert.deepEqual(said(ok), []);
+  // not approved-and-waiting for another reason (say the network): the door was not asked, so nothing to say about it
+  const other = runner({ granted: { state: 'waiting', reason: 'clock', config: fileConfig, approval: null, approvalPending: Promise.resolve(null) } });
+  await settle();
+  assert.deepEqual(said(other), []);
 });

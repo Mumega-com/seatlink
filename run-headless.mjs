@@ -30,7 +30,7 @@ import { listBots } from "./lib/setup/init.mjs";
 import { resolveOrcaCli } from "./lib/orca.mjs";
 import { thisHost } from "./lib/state.mjs";
 import { abortableSleep } from "./lib/mupot.mjs";
-import { createApprovalCache } from "./lib/approval-link.mjs";
+import { createApprovalCache, makeApprovalReasonLog } from "./lib/approval-link.mjs";
 import { hasManagedFleet, resolveGrantedSeats, watchGrants, describe as describeGrants, RESTART_CODE } from "./lib/grant-watch.mjs";
 const log = (m) => { const l = `[${new Date().toISOString()}] ${m}`; console.log(l); try { appendLine(LOG_FILE, l); } catch {} };
 const fileConfig = loadConfig();
@@ -71,7 +71,7 @@ if (lock) {
 function serve() {
   const host = thisHost();
   if (!hasManagedFleet(fileConfig, host)) return startServing(null, null);
-  const grantDeps = { host, fetchImpl: fetch, approvals: createApprovalCache(), listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }) };
+  const grantDeps = { host, fetchImpl: fetch, approvals: createApprovalCache(), reasonLog: makeApprovalReasonLog(log), listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }) };
   // The approval link is asked for in the background: serving never waits for it.
   return resolveGrantedSeats({ config: fileConfig, ...grantDeps, deferApproval: true }).then(
     (granted) => {
@@ -83,6 +83,7 @@ function serve() {
         granted.approval = approval;
         const withLink = approval ? describeGrants(granted) : null;
         if (withLink && withLink !== line) log(withLink);
+        if (granted.state === "waiting" && granted.reason === "not_enrolled") grantDeps.reasonLog(approval);
       });
     },
     (e) => {

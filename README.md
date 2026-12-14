@@ -35,10 +35,10 @@ You need:
 ### 1. Install (2 minutes)
 
 ```sh
-curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.5/mupot-seatlink-0.2.5.tgz
-curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.5/mupot-seatlink-0.2.5.tgz.sha256
-shasum -a 256 -c mupot-seatlink-0.2.5.tgz.sha256     # must print: mupot-seatlink-0.2.5.tgz: OK
-npm install -g --ignore-scripts ./mupot-seatlink-0.2.5.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.6/mupot-seatlink-0.2.6.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.2.6/mupot-seatlink-0.2.6.tgz.sha256
+shasum -a 256 -c mupot-seatlink-0.2.6.tgz.sha256     # must print: mupot-seatlink-0.2.6.tgz: OK
+npm install -g --ignore-scripts ./mupot-seatlink-0.2.6.tgz
 seatlink version
 ```
 
@@ -104,7 +104,8 @@ and nothing to type. Seatlink keeps checking by itself and starts waking your bo
 approved. The link works for 24 hours; the background service makes a new one by itself if it runs
 out, and `seatlink doctor` shows the current one. Seatlink only shows a link on your mupot's own
 address. If it says the code from mupot is not the one it worked out, no link is shown: the
-workspace name in your config (or the mupot server) is wrong.
+workspace name in your config (or the mupot server) is wrong. If there is no link for any other
+reason, seatlink says why and what to do (see "No approval link?" under Troubleshooting).
 
 **What mupot is told.** To make the link, seatlink sends mupot this computer's name and the names of
 the Orca bots it is set up to wake (every bot on the computer, until you have chosen some; 16 at
@@ -232,6 +233,40 @@ mupot.
 | `Another seatlink already serves this machine` | Only one seatlink per computer. Keep that one or stop it first. |
 | `Orca bot X is paused` | Unpause it in Orca. |
 | Doctor is all ✓ but a bot didn't wake | `seatlink doctor --self-test <bot>`, then read `~/.mupot-bridge/orca-seatlink/seatlink.log`. |
+| No approval link shown, or the admin code instead of one | See "No approval link?" below. |
+
+### No approval link?
+
+When seatlink cannot get a link it never goes quiet: it says why, what to do next, and still shows the
+code to send your admin as the last resort. The service writes the same reason to its log, one line each
+time the reason changes. To find it, search the log for the words "approval link":
+
+```sh
+grep "approval link" ~/.mupot-bridge/orca-seatlink/seatlink.log      # or $ORCA_SEATLINK_STATE/seatlink.log
+journalctl --user -u mupot-seatlink | grep "approval link"           # Linux, under systemd
+```
+
+The lines look like `approval link not made: <reason> (HTTP <status>)` (mupot refused, or did not
+answer) and `approval link not asked: <why>` (nothing was sent). They never hold your key, the link or
+the code.
+
+| You see (screen or log) | What it means | What to do |
+|---|---|---|
+| `mupot could not make an approval link just now (server error)`; log: `approval link not made: unavailable (HTTP 503)` or `http_5xx` | mupot had a problem making the link. | Nothing: the service asks again by itself (`seatlink doctor` asks again when you run it). If it keeps failing, tell your admin: "approval link: server error". |
+| `Seatlink could not reach mupot to ask for an approval link`; log: `… transport (HTTP none)` | No answer from mupot: no network, or it timed out. | Check this computer's internet connection. The service tries again by itself. |
+| `mupot already has this computer's key but is not accepting it, so it cannot make a link`; log: `… already_enrolled (HTTP 409)` | mupot holds this computer's key, but on a host it does not accept, so it cannot make a new link for it. | Ask your admin to fix that host (send the code shown). Or move the key file the message names aside (`mv <key file> <key file>.old`) and run `seatlink init` again: it makes a new key and a new link. |
+| `mupot did not take the approval-link request`; log: `… bad_request (HTTP 400)` | mupot found the request malformed. | Run `seatlink update`, then `seatlink doctor`. |
+| `mupot's answer to the approval-link request was not one this seatlink understands`; log: `… malformed (HTTP 200)` | The answer was not readable, or its link was not on your mupot's address. | Run `seatlink update`, then `seatlink doctor`. If it stays, send your admin the code and this line. |
+| `This mupot does not offer approval links yet, or has them switched off`; log: `… not_available (HTTP 404)` | An older mupot, or one with approval links off. | Send the code shown to your admin; they approve by hand (see above). Seatlink asks again about once an hour. |
+| `mupot is busy, so there is no link yet`; log: `… busy` or `… rate_limited (HTTP 429)` | Too many requests just now. The message says when seatlink asks again. | Wait. The service asks again by itself; run `seatlink doctor` to ask now. |
+| `mupot refused the approval-link request … Check that this computer's clock is right`; log: `… clock (HTTP 401)` | The clock is off by more than a few minutes, or the workspace name is wrong. | Fix the clock, check the workspace name (`seatlink init` shows it), run `seatlink doctor`. |
+| `mupot's code for this computer is not the one seatlink worked out`; log: `… code_mismatch (HTTP 200)` | The workspace name in your config, or the mupot server, is wrong. No link is shown. | Check the workspace name your admin gave you, then run `seatlink doctor`. |
+| `mupot said this approval-link request had been used already`; log: `… replay (HTTP 409)` | Two requests in a row looked like repeats. | Wait a minute; seatlink asks again. |
+| `Seatlink could not read the list of Orca bots`; log: `approval link not asked: Orca's bots could not be listed` | Orca is not running (or `orca bot list` fails for the service), so nothing was sent. | Start Orca, then run `seatlink doctor`. The service tries again by itself. |
+| `There is no Orca bot on this computer to name`; log: `approval link not asked: no Orca bot to name` | Orca has no bot to put on the request. | Create a bot in Orca, then run `seatlink doctor`. |
+| `mupot answered the approval-link request in a way this seatlink does not know (http_NNN)` | A reply this version has no words for. | Run `seatlink update`. If it stays, tell your admin: "approval link: http_NNN". |
+
+On the screen (`seatlink init`, `seatlink doctor`) the code to send your admin is still shown as the last resort. The log never holds that code: it says "Run seatlink doctor to see the code to send your admin", so run `seatlink doctor` to read it.
 
 ## How it stays safe
 

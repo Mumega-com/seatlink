@@ -250,7 +250,9 @@ test("before approval the service waits quietly (no stream-down alert), then con
   assert.equal(svc.status()[0].transport, "waiting:approval");
   assert.equal(svc.seats.get("juniper").downSince, null, "waiting is not an outage");
   assert.equal(sockets.length, 0);
-  assert.equal(logs.filter((l) => l.includes(`Send this code to your admin: ${b.x}`)).length, 1);
+  // The log says where to read the code, never the code itself (0.2.6).
+  assert.equal(logs.filter((l) => l.includes("Waiting for mupot to approve this computer. Run seatlink doctor to see the code to send your admin")).length, 1);
+  assert.ok(!logs.some((l) => l.includes(b.x)), "no log line holds the admin code");
   srv.register(b.x, GUEST_HOST);
   release();
   for (let n = 0; n < 200 && !sockets.length; n++) await new Promise((r) => setImmediate(r));
