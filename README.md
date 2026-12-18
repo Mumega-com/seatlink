@@ -13,7 +13,7 @@ connects the two, so a bot doesn't have to keep checking its inbox.
 ### Three words first
 
 - **Host**: your computer, as mupot knows it, by its key pair. The private key never leaves your
-  computer; the public key is the code you send your admin.
+  computer; the public key is safe to share.
 - **Seat**: one bot that seatlink wakes. Each seat pairs an Orca bot with that bot's mupot agent.
 - **Grant**: mupot's permission for your host to hear about one agent's new mail. A person
   approves each one. A grant lets your host hear "you have mail". It cannot read, send or delete
@@ -30,7 +30,8 @@ You need:
 - **Orca**, open, with the bots you want woken (`orca bot list` shows them);
 - for each of those bots, **its own mupot agent**, signed in inside the bot (you never need its
   id: seatlink finds each approved agent's bot by its name);
-- a **mupot admin** who will approve your computer (step 3).
+- a **mupot sign-in** in your browser: you approve your own computer through the link seatlink
+  prints (step 3).
 
 ### 1. Install (2 minutes)
 
@@ -74,7 +75,7 @@ It asks a few questions. Press Enter to keep the suggested answer.
 5. It saves your config, `~/.config/orca-seatlink/fleets.json`.
 6. It installs and starts the **background service**: a LaunchAgent on a Mac, a systemd user
    service on Linux. From now on it runs whenever you are logged in, whether or not Orca is
-   open. Until your admin approves your computer it just waits, checking by itself now and then.
+   open. Until your computer is approved it just waits, checking by itself now and then.
 
 Seatlink says "running" only when your Mac or Linux service manager confirms it. If it can't
 install the service, it says why and what to do; your answers are saved either way.
@@ -93,13 +94,15 @@ Code: XXXX-XXXX (the page shows the same code)
 https://…/computers/approve/creq_…
 ```
 
-1. Open the link in your browser and sign in to mupot.
+1. Open the link in your browser and sign in to mupot. If it asks you to sign in again, do.
 2. Check that the code on the page is the same as the one seatlink showed. If it is not, stop:
    the link is not for this computer.
-3. Tap **Approve**. That approves this computer and its bots in one go.
+3. Check the bots the page lists. Tap **Approve**. That approves this computer and the bots listed
+   on the page in one go.
 
-If you can't approve it yourself, send the link to your company's admin: it is the same link, and
-it holds nothing secret (it only lets a signed-in person look at the request). Nothing else to send
+You can approve your own computer for bots that are yours. If the page says none of the bots are
+ones you can allow, send the link to the bots' owner or to your company's admin: it is the same
+link, and it holds nothing secret (it only lets a signed-in person look at the request). Nothing else to send
 and nothing to type. Seatlink keeps checking by itself and starts waking your bots once it is
 approved. The link works for 24 hours; the background service makes a new one by itself if it runs
 out, and `seatlink doctor` shows the current one. Seatlink only shows a link on your mupot's own
@@ -133,10 +136,10 @@ question with your private key) and connects.
 ### 4. When your bots are approved
 
 - **With the background service** (the default): it notices the approval and wakes the bots
-  approved by the time it first finds any, by itself. For a bot your admin approves **after**
+  approved by the time it first finds any, by itself. For a bot approved **after**
   that, run `seatlink init` again (or `seatlink service restart`).
 - **In Orca plugin mode** (`seatlink init --no-service`): seatlink does not look up bots by itself.
-  Run `seatlink init` again once your admin has approved them.
+  Run `seatlink init` again once they are approved.
 
 Running `seatlink init` again also saves the bots it found in your config. On a Linux server, also
 run `sudo loginctl enable-linger $USER` once, so the service keeps running after you log out.
