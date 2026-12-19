@@ -12,7 +12,7 @@ import path from 'node:path';
 const fileConfig = { mupot_tenant: 'mumega', fleets: [{ name: 'seatlink-guestbox', managed_by: 'seatlink init', host: 'guestbox', seats: [] }] };
 const withBot = { ...fileConfig, fleets: [{ ...fileConfig.fleets[0], host_agent_id: '11111111-2222-4333-8444-555555555555', seats: [{ seat: 'juniper', mupot_agent_id: '22222222-3333-4444-8555-666666666666' }] }] };
 
-function runner({ managed = true, granted, changeTo = null }) {
+function runner({ managed = true, granted, changeTo = null, reload = false, reloadWatch = null }) {
   const logs = [], exits = [], events = [];
   let createdWith = null;
   const asked = [];
@@ -21,6 +21,8 @@ function runner({ managed = true, granted, changeTo = null }) {
   vm.runInNewContext(source, {
     makeHealthWriter: () => ({ tick() {} }), currentVersion: () => 'test',
     thisHost: () => 'guestbox', hasManagedFleet: () => managed,
+    grantReloadEnabled: () => reload, loadHostKey: () => null,
+    watchGrantReload: async (args) => { events.push(['reload', args.current.state]); if (reloadWatch) await reloadWatch(args); },
     resolveGrantedSeats: async (args) => { const { config } = args; asked.push(args); assert.equal(config, fileConfig, 'asked with the file as written'); return granted; },
     describeGrants: (g) => (g.approval ? `link: ${g.approval.url}` : 'approved bots found by name: Juniper'),
     watchGrants: async ({ onChange, current }) => { events.push(['watch', current.state]); if (changeTo) await onChange(changeTo); },
@@ -102,4 +104,37 @@ test('0.2.6: the runner logs why there is no approval link, once per reason, and
   const other = runner({ granted: { state: 'waiting', reason: 'clock', config: fileConfig, approval: null, approvalPending: Promise.resolve(null) } });
   await settle();
   assert.deepEqual(said(other), []);
+});
+
+test('grant_reload on: the runner maps explicitly at start and runs the reload loop instead of the restart watch', async () => {
+  const r = runner({ reload: true, granted: { state: 'approved', config: withBot, granted: [{}], added: ['Juniper'], ambiguous: [], unmatched: [] } });
+  await settle();
+  assert.equal(r.asked[0].explicit, true, 'start asks for explicit mapping only');
+  assert.deepEqual(r.events, [['reload', 'approved']], 'no restart watcher');
+  assert.deepEqual(r.exits, []);
+});
+
+test('grant_reload on: each pass resolves explicitly; only past the socket cap does the runner restart (exit 76)', async () => {
+  let passArgs = null;
+  const r = runner({
+    reload: true,
+    granted: { state: 'approved', config: withBot, granted: [{}], added: [], ambiguous: [], unmatched: [] },
+    reloadWatch: async (args) => {
+      await args.resolve();
+      passArgs = r.asked.at(-1);
+      await args.onRestart({ restart: true });
+    },
+  });
+  await settle();
+  assert.equal(passArgs.explicit, true);
+  assert.equal(passArgs.deferApproval, undefined, 'a pass waits for its own answer');
+  assert.deepEqual(r.events, [['reload', 'approved'], 'stop']);
+  assert.deepEqual(r.exits, [76]);
+});
+
+test('grant_reload off: the runner is exactly 0.2.6 (by-name start, restart watch)', async () => {
+  const r = runner({ granted: { state: 'approved', config: withBot, granted: [{}], added: ['Juniper'], ambiguous: [], unmatched: [] } });
+  await settle();
+  assert.equal(r.asked[0].explicit, false);
+  assert.deepEqual(r.events, [['watch', 'approved']]);
 });
