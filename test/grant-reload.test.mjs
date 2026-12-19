@@ -653,3 +653,86 @@ test("stopping while a ticket is out opens no socket afterwards (no leaked socke
   await done;
   assert.equal(pot.sockets.length, 0);
 });
+
+// ── Loom round 1 (P1-1, P1-2) ───────────────────────────────────────────────────────────────
+
+test("P1-1: a stale channel's late refusal, retry or hint after its seat was replaced never reaches the live replacement", async () => {
+  const opened = [];
+  const openChannel = (args) => (opened.push(args), openFleetChannel(args));
+  const fx = fixture({ seats: [], grants: { [A1]: HOST_ID, [A2]: HOST_ID }, openChannel });
+  await fx.svc.start();
+  await fx.reload(fx.approved([grant(A1, "Juniper", "bot-juniper"), grant(A2, "Loom", "bot-loom")]));
+  await settle();
+  const stale = opened[0];
+  await fx.reload(fx.approved([grant(A1, "Juniper", "bot-scout"), grant(A2, "Loom", "bot-loom")]));
+  await settle();
+  const live = fx.svc.seats.get("scout");
+  assert.equal(live.transport, "open");
+  // The old channel, still mid-mint when the agent moved, reports late for A1.
+  stale.onState(A1, "refused:not_granted");
+  stale.onState(A1, "closed:ticket_http_503");
+  stale.onBacklog(A1, { unread: 99 });
+  stale.onHints(A1, [{ id: "x1", seq: 50, from_agent: "a", request_id: null }]);
+  await settle();
+  assert.equal(live.transport, "open", "the replacement's transport is not overwritten");
+  assert.notEqual(live.unread, 99);
+  assert.equal(fx.mails.length, 0, "no wake from a stale channel");
+  // The stale channel still speaks for the agent it really serves.
+  stale.onState(A2, "closed");
+  assert.equal(fx.svc.seats.get("loom").transport, "closed");
+  // So the next pass sees a healthy subscription and changes nothing.
+  const again = await fx.reload(fx.approved([grant(A1, "Juniper", "bot-scout"), grant(A2, "Loom", "bot-loom")]));
+  assert.deepEqual([again.removed, again.added], [[], []]);
+  await fx.svc.stop();
+});
+
+test("P1-1: a channel reports nothing for an agent dropped while its ticket was out (refused or retry)", async () => {
+  for (const answer of ["refused", "retry"]) {
+    const pot = fakePot({ grants: { [A2]: HOST_ID } }); // A1 is no longer granted: the ticket refuses it
+    let release;
+    const gate = new Promise((r) => (release = r));
+    const states = [];
+    const control = {};
+    const ac = new AbortController();
+    const fetchImpl = async (...a) => {
+      await gate;
+      return answer === "retry" ? { status: 503, ok: false, headers: new Headers({ "content-type": "application/json" }) } : pot.fetchImpl(...a);
+    };
+    const done = openFleetChannel({
+      api: "https://pot.example", identity: { tenant: TENANT, hostAgentId: HOST_ID, key: keys.privateKey },
+      seats: [A1, A2].map((agent) => ({ agent, spec: { seat: agent }, since: () => 0 })),
+      onHints() {}, onState: (a, st) => states.push([a, st]), log() {}, signal: ac.signal,
+      fetchImpl, WebSocketImpl: pot.WS, keepaliveMs: 0, sleep: async () => ac.abort(), control,
+    });
+    control.drop(A1); // a reload replaced A1's seat while the ticket was out
+    release();
+    await settle();
+    ac.abort();
+    await done;
+    assert.deepEqual(states.filter(([a]) => a === A1), [], `${answer}: nothing said about the dropped agent`);
+  }
+});
+
+test("P1-2: a config bot whose agent a person stopped (or mupot granted) is never asked for again", () => {
+  const fileConfig = { fleets: [{ managed_by: "seatlink init", host: "h", seats: [seatOf(A1, BOTS[0]), seatOf(A2, BOTS[1])] }] };
+  const served = new Map(); // A1 was just dropped; A2 is granted but not subscribed yet
+  const out = unwokenBots({ fileConfig, host: "h", bots: listed(), served, granted: [grant(A2, "Loom")], stopped: [{ agent_id: A1, stopped_at: "2026-12-19T10:00:00Z" }] });
+  assert.deepEqual(out.map((b) => b.id), ["bot-scout"], "Juniper (stopped) and Loom (granted) are not asked for");
+});
+
+test("P1-2: the loop does not ask the door for a stopped config bot right after dropping it", async () => {
+  const fx = fixture({ seats: [seatOf(A1, BOTS[0])], grants: { [A1]: HOST_ID } });
+  await fx.svc.start();
+  await settle();
+  const asked = [];
+  const ac = new AbortController();
+  let pass = 0;
+  const resolve = async () => {
+    if (++pass === 2) ac.abort();
+    return fx.approved([], { stopped: [{ agent_id: A1 }], bots: listed(BOTS.slice(0, 1)) });
+  };
+  await watchGrantReload({ fileConfig: fx.fileConfig, host: "h", resolve, service: fx.svc, askDoor: async (n) => (asked.push(n), null), log: () => {}, signal: ac.signal, sleep: async () => {} });
+  assert.equal(fx.svc.seats.has("juniper"), false, "the stopped agent was dropped");
+  assert.deepEqual(asked, []);
+  await fx.svc.stop();
+});
