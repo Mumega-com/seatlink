@@ -29,13 +29,18 @@ import { currentVersion, runCommand } from "./lib/setup/version.mjs";
 import { listBots } from "./lib/setup/init.mjs";
 import { resolveOrcaCli } from "./lib/orca.mjs";
 import { thisHost } from "./lib/state.mjs";
+import { loadHostKey } from "./lib/channel.mjs";
 import { abortableSleep } from "./lib/mupot.mjs";
 import { createApprovalCache, makeApprovalReasonLog } from "./lib/approval-link.mjs";
 import { hasManagedFleet, resolveGrantedSeats, watchGrants, describe as describeGrants, RESTART_CODE } from "./lib/grant-watch.mjs";
+import { grantReloadEnabled, watchGrantReload } from "./lib/grant-reload.mjs";
 const log = (m) => { const l = `[${new Date().toISOString()}] ${m}`; console.log(l); try { appendLine(LOG_FILE, l); } catch {} };
 const fileConfig = loadConfig();
 // The fleet `seatlink init` manages gains, in memory, a seat per approved bot (lib/grant-watch.mjs).
 let config = fileConfig;
+// "grant_reload": true (off by default): grants are picked up while running, by explicit bot mapping
+// only (lib/grant-reload.mjs). Off: exactly 0.2.6 (bots found by name, a restart on a new grant).
+const reload = grantReloadEnabled(fileConfig);
 const lock = serveLockEnabled(config) ? makeServeLock({ role: "headless", log }) : null;
 let guard = null;
 let service = null;
@@ -73,7 +78,7 @@ function serve() {
   if (!hasManagedFleet(fileConfig, host)) return startServing(null, null);
   const grantDeps = { host, fetchImpl: fetch, approvals: createApprovalCache(), reasonLog: makeApprovalReasonLog(log), listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }) };
   // The approval link is asked for in the background: serving never waits for it.
-  return resolveGrantedSeats({ config: fileConfig, ...grantDeps, deferApproval: true }).then(
+  return resolveGrantedSeats({ config: fileConfig, ...grantDeps, deferApproval: true, explicit: reload }).then(
     (granted) => {
       config = granted.config;
       const line = describeGrants(granted);
@@ -161,8 +166,40 @@ function startServing(granted, grantDeps) {
       }
     }, Math.max(Number(sp.interval_ms) || 10000, 2000));
   }
+  // grant_reload: for the life of the service, newly granted agents are added and revoked ones taken
+  // away while it runs; bots not granted yet are asked for. Only past mupot's socket cap does it
+  // restart once (lib/service.mjs MAX_CHANNELS_PER_HOST).
+  if (granted && granted.state !== "unmanaged" && reload) {
+    const stopWatch = new AbortController();
+    let said = describeGrants(granted);
+    const askDoor = async (bots) => {
+      const fleet = (fileConfig.fleets ?? []).find((f) => f.managed_by === "seatlink init" && (!f.host || f.host === grantDeps.host));
+      const key = fleet?.host_key_file ? loadHostKey(fleet.host_key_file) : null;
+      if (!key) return null;
+      return grantDeps.approvals.ask({ api: fileConfig.mupot_api_url || "https://mupot.mumega.com", tenant: fileConfig.mupot_tenant, key, computer: grantDeps.host, bots, fetchImpl: grantDeps.fetchImpl });
+    };
+    watchGrantReload({
+      fileConfig, host: grantDeps.host, service, log, signal: stopWatch.signal, sleep: abortableSleep, current: granted, askDoor,
+      resolve: () => resolveGrantedSeats({ config: fileConfig, ...grantDeps, explicit: true }),
+      onPass: (res) => {
+        // While waiting for approval: the same lines as before, once per change.
+        if (res?.state === "waiting" && res.reason === "not_enrolled") grantDeps.reasonLog(res.approval);
+        if (res?.state === "approved") return;
+        const line = res ? describeGrants(res) : null;
+        if (line && line !== said) log(line);
+        said = line;
+      },
+      onRestart: async () => {
+        if (fenced()) return;
+        stopping = true;
+        await service?.stop();
+        process.exit(RESTART_CODE);
+      },
+    }).catch((e) => log(`grant reload stopped: ${e?.code ?? e?.name ?? "error"}`));
+    for (const sig of ["SIGTERM", "SIGINT"]) process.once(sig, () => stopWatch.abort());
+  }
   // Waiting for approval or for the first bot: when mupot approves new bots, restart to wake them.
-  if (granted && granted.state !== "unmanaged") {
+  if (granted && granted.state !== "unmanaged" && !reload) {
     const stopWatch = new AbortController();
     watchGrants({
       config: fileConfig, current: granted, ...grantDeps, log, signal: stopWatch.signal, sleep: abortableSleep,

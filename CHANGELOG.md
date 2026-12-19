@@ -10,6 +10,21 @@ without `config_version` is version 1. A future format change will upgrade old f
 (the file on disk is only rewritten when you run a command that says so), and a config written by a
 newer seatlink is refused with a plain message instead of being misread.
 
+## [Unreleased]
+
+### What changes for you
+- **New grants without a restart (off unless you turn it on).** With `"grant_reload": true` at the top
+  of `fleets.json`, the background service picks up a newly approved bot and drops a stopped one while
+  it runs: no restart, no hand edit. It keeps asking mupot about local bots that are not woken yet,
+  once each time that set changes (0.2.6 stopped asking once any bot was approved).
+- **Explicit bots only, with the flag.** An agent is woken only through a seat in your config or the
+  Orca bot id mupot names for its grant (`orca_bot_id`). A bot's name, or the runtime label, never
+  picks a bot. Agents mupot grants with no such id are named in the log and not woken. REFERENCE.md
+  "grant_reload" says exactly what mupot must return.
+- **Nothing cut.** A reload opens one new socket for the new agents only; existing subscriptions are
+  never touched, and one agent never gets two consumers. A reload that fails half way is finished by
+  the next one.
+
 ## [0.2.6] — 2026-12-14
 
 When seatlink cannot get an approval link, it now says why and what to do, and writes it to the log.

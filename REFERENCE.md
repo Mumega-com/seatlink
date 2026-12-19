@@ -67,6 +67,58 @@ else the exact name or slug; ambiguous ones are asked about by name in `init`,
 never guessed). The runner adds those seats in memory to the `seatlink init`
 fleet only, and exits 76 to be restarted when newly approved bots appear while
 it waits (systemd `Restart=on-failure`, launchd `SuccessfulExit: false`).
+### `grant_reload`: new grants without a restart (off by default)
+
+Top-level `"grant_reload": true` in `fleets.json` changes the headless runner (`run-headless.mjs`,
+the background service) for the `seatlink init` fleet only. Without it, everything above holds
+exactly as in 0.2.6. Hand-made fleets and the Orca plugin are never changed by it.
+
+- **What it reads.** The same signed `whoami` the service already asks at start: no new request, no
+  new permission, nothing written to mupot. It asks again for the life of the service (after 1 min,
+  doubling to every 10 min; back to 1 min after a change). The only other request is the existing
+  approval door, for local Orca bots that no seat serves and that mupot neither granted nor stopped,
+  asked once per change of that set (connect-and-wake design §5.2). Today's mupot answers an approved
+  computer's door with `409 already_enrolled`; the log then names the bots and says to ask an admin.
+- **Which bot: explicit only.** An agent is served only when it maps to one Orca bot explicitly:
+  1. a seat of the `seatlink init` fleet in `fleets.json` (`mupot_agent_id` + `bot_id`), which wins; or
+  2. `orca_bot_id` on its grant in the `whoami` answer (below).
+
+  A name, a slug or the runtime label "(Orca bot NAME)" maps nothing: a display name is not an
+  address. An agent with no explicit bot is not woken, and the log says so once. A bot already used
+  by a seat (of any fleet) is never given a second agent; two grants that name one bot leave it with
+  the agent it already wakes. A seat with `"enabled": false` is never served by a reload.
+- **Add.** The new agents share one new socket (a new signed ticket for them only). No existing
+  socket, subscription or seat is touched. An agent any seat already serves is never added again.
+- **Drop.** An agent `whoami` no longer lists (revoked, paused, failing mupot's delivery check), or
+  lists in `stopped`, has its seat stopped (a send already under way finishes, at most 45 s) and is
+  taken off the socket that held it: that channel stops routing it and never asks for it again on a
+  reconnect. Every other agent on that socket keeps its subscription.
+- **Bot changed, or granted again.** A seat whose bot changed, or whose subscription mupot refused
+  (`revoked`, `not_granted`, `paused`) while `whoami` lists it again, gets a fresh seat on a new
+  socket; mupot then moves the agent there (one socket per agent). A renewal is tried at most once per
+  10 minutes per agent. An agent mupot `superseded` (another consumer took it) is never fought over.
+- **Failure.** Each pass works its plan out again from what is served right now, so a pass that fails
+  half way (whoami, Orca, the socket layer) leaves the running seats as they were and is finished by
+  the next pass. New seats are added all or nothing. Passes never overlap.
+- **Socket cap.** mupot keeps at most 8 sockets per host. After 6 sockets on this host the service
+  restarts once (exit 76, as 0.2.6 does for every new grant) to put every agent on one socket.
+- **Cursor.** A new seat resumes from the agent's saved cursor (`state.json`): the backlog above it
+  wakes the bot once, and every newer message wakes it again (item 728).
+
+**What mupot must return (the mupot side of this contract).** Nothing else is needed from mupot for
+add and drop to work; the explicit bot is the one new field:
+
+| Field | In | Meaning |
+|---|---|---|
+| `orca_bot_id` (string, `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`, optional) | each `granted[]` entry of `POST /api/fleet/events/whoami` | The Orca bot id (`orca bot list --json` `id`) on this computer that the grant binds the agent to. Set only from an explicit act: the bot this computer named for the agent in its signed approval request, shown to and approved by the person who approved the grant, or given by an admin on the grant tool. Never derived from a name, slug or runtime label. Absent when unknown: seatlink then serves the agent only through a seat in its own config. |
+| `stopped` (`[{agent_id, stopped_at, orca_bot_id?}]`, optional) | the `whoami` answer | As the connect-and-wake design §5.3 defines it: agents whose latest grant to this host a person revoked, with no live grant. |
+
+To carry the bot id from the computer, the approval request's `bots[]` would gain `orca_bot_id` in
+a new signed line format (a new domain tag; today's `seat-events-approval-request:v1` signs
+`name\tagent_id` only and mupot refuses unknown keys). Seatlink does not send it yet. Until mupot
+returns `orca_bot_id`, `grant_reload` adds and drops only agents that have a seat in `fleets.json`
+(for example after `seatlink init`), and says which granted agents it cannot map.
+
 The host key is an Ed25519 private JWK, outside repositories, mode 0600. It is
 not an agent bearer and does not grant MCP/inbox-body access. Tickets last up
 to 60 seconds, are single use, and are never logged. Reconnect signs a new

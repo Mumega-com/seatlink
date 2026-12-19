@@ -140,6 +140,11 @@ question with your private key) and connects.
   that, run `seatlink init` again (or `seatlink service restart`).
 - **In Orca plugin mode** (`seatlink init --no-service`): seatlink does not look up bots by itself.
   Run `seatlink init` again once they are approved.
+- **No restart (optional, off by default).** With `"grant_reload": true` at the top of
+  `~/.config/orca-seatlink/fleets.json`, the background service adds a newly approved bot and drops
+  a stopped one while it runs. It then wakes an agent only through an explicit bot: a seat in your
+  config, or the bot mupot names for that grant. It never picks a bot by name. See REFERENCE.md
+  "grant_reload".
 
 Running `seatlink init` again also saves the bots it found in your config. On a Linux server, also
 run `sudo loginctl enable-linger $USER` once, so the service keeps running after you log out.

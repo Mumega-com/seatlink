@@ -36,7 +36,7 @@ function runHeadless({ config = {}, reporter }) {
   const source = fs.readFileSync(new URL('../run-headless.mjs', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   vm.runInNewContext(source, {
     makeHealthWriter: () => ({ tick() {} }), currentVersion: () => "test", // 0.2.0 status snapshot (lib/health.mjs)
-    thisHost: () => "test-host", hasManagedFleet: () => false, // 0.2.2: no init fleet here, so no bot lookup (lib/grant-watch.mjs)
+    thisHost: () => "test-host", hasManagedFleet: () => false, grantReloadEnabled: () => false, watchGrantReload: async () => {}, loadHostKey: () => null, // 0.2.2: no init fleet here, so no bot lookup (lib/grant-watch.mjs)
     resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({ alert() {}, clear() {} }), // 0.2.0 config keys (lib/local-paths.mjs)
     os, path, createApprovalCache: () => ({ ask: async () => null }), // 0.2.5
     createSeatlink: (opts) => {
@@ -117,7 +117,7 @@ test('headless: no flight timer when flight reporting is off', () => {
   const source = fs.readFileSync(new URL('../run-headless.mjs', import.meta.url), 'utf8').replace(/^import .*;\n/gm, '');
   vm.runInNewContext(source, {
     makeHealthWriter: () => ({ tick() {} }), currentVersion: () => "test", // 0.2.0 status snapshot (lib/health.mjs)
-    thisHost: () => "test-host", hasManagedFleet: () => false, // 0.2.2: no init fleet here, so no bot lookup (lib/grant-watch.mjs)
+    thisHost: () => "test-host", hasManagedFleet: () => false, grantReloadEnabled: () => false, watchGrantReload: async () => {}, loadHostKey: () => null, // 0.2.2: no init fleet here, so no bot lookup (lib/grant-watch.mjs)
     resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({ alert() {}, clear() {} }), // 0.2.0 config keys (lib/local-paths.mjs)
     os, path, createApprovalCache: () => ({ ask: async () => null }), // 0.2.5
     createSeatlink: (opts) => createSeatlink({ ...opts, herdrRunning: () => false, alerter: () => {} }),
