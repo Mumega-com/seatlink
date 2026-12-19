@@ -677,3 +677,25 @@ test("Slice 1a default: flight_source defaults to legacy_markers (no Orca record
   assert.deepEqual(alerts, []);
   assert.equal(mem.ctx_def.skipped, "not_this_seat");
 });
+
+test("legacy_markers start persists host_agent_id for cutover safety", async () => {
+  let mem = {};
+  const m = fakeMupot();
+  const r = makeFlightReporter({
+    orca: {
+      listWorkers: async () => ({ workers: [{ dispatchId: "ctx_hid", outcome: "in_progress", host: "local" }], complete: true }),
+      workerTaskText: async () => TXT,
+    },
+    api: "https://pot.example",
+    tenant: "t",
+    hostAgentId: "host-persist-1",
+    key: privateKey,
+    agentId: "agent-helper",
+    store: { load: () => structuredClone(mem), save: (v) => { mem = structuredClone(v); } },
+    fetchImpl: m.fetchImpl,
+    minGapMs: 0,
+  });
+  await r.tick();
+  assert.equal(mem.ctx_hid.flight_id, "f-1");
+  assert.equal(mem.ctx_hid.host_agent_id, "host-persist-1");
+});

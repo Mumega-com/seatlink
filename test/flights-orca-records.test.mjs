@@ -1280,3 +1280,310 @@ test("service.mjs duplicate_bot_mapping: detects duplicate bot_id case-insensiti
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// ── 9. P1-1: Historical settled-worker guard & per-bot activation watermark ─────────────────────
+
+test("P1-1(a): initial seed tick suppresses alerts and skips workerShow/showWorktree for historical settled rows", async () => {
+  let workerShowCalls = 0;
+  let showWorktreeCalls = 0;
+  const botSettled = Array.from({ length: 20 }, (_, i) => ({
+    dispatchId: `ctx_hist_bot_${i}`,
+    state: "succeeded",
+    host: "local",
+    workspace: `wt_hist_bot_${i}`,
+  }));
+  const unownedSettled = Array.from({ length: 50 }, (_, i) => ({
+    dispatchId: `ctx_hist_unowned_${i}`,
+    state: i % 2 === 0 ? "succeeded" : "failed",
+    host: "local",
+    workspace: `wt_hist_unowned_${i}`,
+  }));
+  const h = makeTestHarness({
+    workers: [...botSettled, ...unownedSettled],
+    botWork: {
+      [BOT_ALPHA]: botSettled.map((w, i) => ({ dispatchId: w.dispatchId, startedAt: 500_000 + i * 1000 })),
+    },
+    workerDetails: () => {
+      workerShowCalls++;
+      return { dispatch: { runId: "r", creatorDispatchId: null, depth: 1 }, worker: {} };
+    },
+    worktrees: () => {
+      showWorktreeCalls++;
+      return { botOwned: false };
+    },
+  });
+
+  await h.tick();
+  assert.equal(workerShowCalls, 0, "must not call workerShow for historical settled rows on seed tick");
+  assert.equal(showWorktreeCalls, 0, "must not call showWorktree for historical settled rows on seed tick");
+  assert.equal(h.mails.length, 0, "must not send bot alert mail for historical settled rows");
+  assert.equal(h.alerts.length, 0, "must not send operator alerts for historical settled rows");
+  assert.equal(h.mem().__meta.botEnabledAt[BOT_ALPHA], 1_000_000);
+  for (const w of botSettled) {
+    assert.equal(h.mem()[w.dispatchId].skipped, "preexisting_settled");
+    assert.equal(h.mem()[w.dispatchId].bot_id, BOT_ALPHA);
+  }
+  assert.equal(h.mem().ctx_hist_unowned_0, undefined, "absent historical settled rows are skipped without bloating flights.json");
+
+  // Second tick remains quiet with zero CLI probes for the same historical rows
+  await h.tick(20_000);
+  assert.equal(workerShowCalls, 0);
+  assert.equal(showWorktreeCalls, 0);
+  assert.equal(h.mails.length, 0);
+  assert.equal(h.alerts.length, 0);
+});
+
+test("P1-1(b): newly-enabled second bot and late-appearing pre-watermark rows skip silently without alerting", async () => {
+  let workerShowCalls = 0;
+  let showWorktreeCalls = 0;
+  const targets = new Map([[BOT_ALPHA, makeTarget(BOT_ALPHA, AGENT_ALPHA)]]);
+  const h = makeTestHarness({
+    targets: () => targets,
+    workers: [{ dispatchId: "ctx_a_old", state: "succeeded", host: "local" }],
+    botWork: {
+      [BOT_ALPHA]: [{ dispatchId: "ctx_a_old", startedAt: 900_000 }],
+      [BOT_BETA]: Array.from({ length: 10 }, (_, i) => ({ dispatchId: `ctx_b_old_${i}`, startedAt: 950_000 + i })),
+    },
+    workerDetails: (id) => {
+      workerShowCalls++;
+      if (id === "ctx_a_late_nostart") {
+        return { dispatchId: id, dispatch: { id, runId: "r_late", creatorDispatchId: null, depth: 1, dispatchedAt: 999_000 }, worker: {} };
+      }
+      return { dispatchId: id, dispatch: { id, runId: `r_${id}`, creatorDispatchId: null, depth: 1 }, worker: {} };
+    },
+    worktrees: () => {
+      showWorktreeCalls++;
+      const e = new Error("not found");
+      e.code = "selector_not_found";
+      throw e;
+    },
+  });
+
+  await h.tick(); // t=1_000_000: seeds BOT_ALPHA
+  assert.equal(h.mem().__meta.botEnabledAt[BOT_ALPHA], 1_000_000);
+  assert.equal(h.mem().__meta.botEnabledAt[BOT_BETA], undefined);
+  assert.equal(workerShowCalls, 0);
+
+  // Add BOT_BETA later at t=1_060_000, plus a late-appearing historical row for BOT_ALPHA (predating 1_000_000)
+  targets.set(BOT_BETA, makeTarget(BOT_BETA, AGENT_BETA));
+  const betaOldWorkers = Array.from({ length: 10 }, (_, i) => ({ dispatchId: `ctx_b_old_${i}`, state: "succeeded", host: "local" }));
+  h.state.workers = [
+    ...betaOldWorkers,
+    { dispatchId: "ctx_a_late_with_ts", state: "failed", host: "local" },
+    { dispatchId: "ctx_a_late_nostart", state: "succeeded", host: "local" },
+  ];
+  h.state.botWork[BOT_ALPHA] = [
+    { dispatchId: "ctx_a_old", startedAt: 900_000 },
+    { dispatchId: "ctx_a_late_with_ts", startedAt: 999_500 },
+    { dispatchId: "ctx_a_late_nostart" }, // no workItem.startedAt; dispatchedAt < botEnabledAt via workerShow
+  ];
+
+  await h.tick(60_000);
+  assert.equal(h.mem().__meta.botEnabledAt[BOT_BETA], 1_060_000);
+  assert.equal(h.mails.length, 0);
+  assert.equal(h.alerts.length, 0);
+  assert.equal(h.mem().ctx_b_old_0.skipped, "preexisting_settled");
+  assert.equal(h.mem().ctx_b_old_9.skipped, "preexisting_settled");
+  assert.equal(h.mem().ctx_a_late_with_ts.skipped, "preexisting_settled");
+  assert.equal(h.mem().ctx_a_late_nostart.skipped, "preexisting_settled");
+  assert.equal(workerShowCalls, 1, "only ctx_a_late_nostart (missing workItem.startedAt on post-seed tick) needed workerShow");
+  assert.equal(showWorktreeCalls, 0);
+});
+
+test("P1-1(c): post-watermark settled worker still fires settled_without_flight; post-watermark settled sub-worker stays skipped", async () => {
+  const h = makeTestHarness({
+    workers: [{ dispatchId: "ctx_seed_old", state: "succeeded", host: "local" }],
+    botWork: { [BOT_ALPHA]: [{ dispatchId: "ctx_seed_old", startedAt: 900_000 }] },
+    workerDetails: {
+      ctx_fast_post: { dispatchId: "ctx_fast_post", dispatch: { id: "ctx_fast_post", runId: "r_fp", creatorDispatchId: null, depth: 1, dispatchedAt: 1_005_000 }, worker: {} },
+      ctx_sub_post: { dispatchId: "ctx_sub_post", dispatch: { id: "ctx_sub_post", runId: "r_sp", creatorDispatchId: "ctx_parent", depth: 2, dispatchedAt: 1_006_000 }, worker: {} },
+    },
+  });
+
+  await h.tick(); // t=1_000_000: seed tick
+  assert.equal(h.mails.length, 0);
+  assert.equal(h.alerts.length, 0);
+
+  // Between ticks, a new top-level worker and a new sub-worker both start after botEnabledAt and settle without a flight
+  h.state.workers = [
+    { dispatchId: "ctx_seed_old", state: "succeeded", host: "local" },
+    { dispatchId: "ctx_fast_post", state: "succeeded", host: "local" },
+    { dispatchId: "ctx_sub_post", state: "succeeded", host: "local" },
+  ];
+  h.state.botWork[BOT_ALPHA] = [
+    { dispatchId: "ctx_seed_old", startedAt: 900_000 },
+    { dispatchId: "ctx_fast_post", startedAt: 1_005_000 },
+    { dispatchId: "ctx_sub_post", startedAt: 1_006_000 },
+  ];
+
+  await h.tick(20_000);
+  assert.equal(h.mem().ctx_fast_post.skipped, "settled_without_flight");
+  assert.equal(h.mem().ctx_sub_post.skipped, "sub_worker");
+  assert.equal(h.mails.length, 1);
+  assert.match(h.mails[0].subject, /ctx_fast_post.*settled_without_flight/);
+  assert.equal(h.alerts.length, 1);
+  assert.equal(h.alerts[0].key, "flights:settled_without_flight:ctx_fast_post");
+});
+
+// ── 10. P1-2: Legacy flights settling / pending across legacy_markers -> orca cutover ───────────
+
+test("P1-2(a)&(b): legacy flights without bot_id/host_agent_id land and retry pending cleanly after cutover to orca mode (single host)", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seatlink-orca-cutover-"));
+  try {
+    const keyFile = path.join(dir, "host.jwk");
+    fs.writeFileSync(keyFile, JSON.stringify(privateKey.export({ format: "jwk" })), { mode: 0o600 });
+    const mupot = makeFakeMupot({
+      landReply: (p) => [200, { ok: true, flight_id: p.flight_id, outcome: p.outcome, status: "landed" }],
+    });
+    // Pre-cutover flights.json from legacy_markers: NO bot_id, NO host_agent_id
+    let mem = {
+      ctx_legacy_live: { flight_id: "flt-legacy-1", landed: false, task_ids: [TASK_1] },
+      ctx_legacy_pending: { flight_id: "flt-legacy-2", landed: "pending", outcome: "succeeded", task_ids: [TASK_2], nextAt: 0 },
+    };
+    const orca = {
+      async listWorkers() {
+        return {
+          workers: [{ dispatchId: "ctx_legacy_live", state: "succeeded", host: "local" }],
+          complete: true,
+        };
+      },
+      async listBotWork() { return { items: [] }; },
+      async listBotItems() { return { items: [] }; },
+      async sendBotMail() { return { accepted: true, messageId: "m1" }; },
+    };
+    const svc = createSeatlink({
+      config: {
+        mupot_api_url: API,
+        mupot_tenant: TENANT,
+        flight_source: "orca",
+        stream_watch_ms: 0,
+        fleets: [{
+          name: "main-fleet",
+          host: "host-a",
+          mode: "observe",
+          flight_reporting: true,
+          host_agent_id: HOST_ID,
+          host_key_file: keyFile,
+          seats: [
+            { seat: "alpha", delivery_kind: "bot", bot_id: BOT_ALPHA, mupot_agent_id: AGENT_ALPHA, flight_reporting: true, enabled: true },
+          ],
+        }],
+      },
+      orca,
+      alerter: { alert: () => true, clear() {} },
+      registry: { lookup: () => null },
+      state: { flightStore: { load: () => structuredClone(mem), save: (v) => { mem = structuredClone(v); } }, getCursor: () => 0, setCursor() {}, receipt() {} },
+      host: "host-a",
+      log: () => {},
+      herdrRunning: () => false,
+      fetchImpl: mupot.fetchImpl,
+    });
+
+    await svc.tickFlights();
+    await svc.stop();
+
+    const landedIds = mupot.calls.filter((c) => c.op === "land").map((c) => c.p.flight_id).sort();
+    assert.deepEqual(landedIds, ["flt-legacy-1", "flt-legacy-2"]);
+    assert.equal(mem.ctx_legacy_live.landed, true);
+    assert.equal(mem.ctx_legacy_pending.landed, true);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("P1-2(c): multi-host ambiguity refuses legacy entry lacking host_agent_id cleanly while landing legacy entry with host_agent_id", async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "seatlink-orca-multihost-"));
+  try {
+    const HOST_ID_2 = "00000000-0000-4000-8000-000000000011";
+    const keyFile1 = path.join(dir, "host1.jwk");
+    const keyFile2 = path.join(dir, "host2.jwk");
+    const kp2 = crypto.generateKeyPairSync("ed25519");
+    fs.writeFileSync(keyFile1, JSON.stringify(privateKey.export({ format: "jwk" })), { mode: 0o600 });
+    fs.writeFileSync(keyFile2, JSON.stringify(kp2.privateKey.export({ format: "jwk" })), { mode: 0o600 });
+
+    const landedByHost = [];
+    const fetchImpl = async (url, init) => {
+      const req = JSON.parse(init.body);
+      const p = JSON.parse(req.payload);
+      const pub = req.host_agent_id === HOST_ID_2 ? kp2.publicKey : publicKey;
+      const msg = canonicalFlightMessage({
+        tenant: TENANT,
+        host_agent_id: req.host_agent_id,
+        op: url.split("/").pop(),
+        client_request_id: req.client_request_id,
+        ts: req.ts,
+        nonce: req.nonce,
+        payload: req.payload,
+      });
+      assert.ok(crypto.verify(null, msg, pub, Buffer.from(req.sig, "base64url")));
+      landedByHost.push({ hostAgentId: req.host_agent_id, flightId: p.flight_id });
+      return { ok: true, status: 200, text: async () => JSON.stringify({ ok: true, flight_id: p.flight_id, status: "landed" }) };
+    };
+
+    let mem = {
+      ctx_ambig: { flight_id: "flt-no-hid", landed: false, task_ids: [TASK_1] },
+      ctx_with_hid: { flight_id: "flt-has-hid", host_agent_id: HOST_ID_2, landed: false, task_ids: [TASK_2] },
+    };
+    const logs = [];
+    const orca = {
+      async listWorkers() {
+        return {
+          workers: [
+            { dispatchId: "ctx_ambig", state: "succeeded", host: "local" },
+            { dispatchId: "ctx_with_hid", state: "succeeded", host: "local" },
+          ],
+          complete: true,
+        };
+      },
+      async listBotWork() { return { items: [] }; },
+      async listBotItems() { return { items: [] }; },
+      async sendBotMail() { return { accepted: true, messageId: "m1" }; },
+    };
+    const svc = createSeatlink({
+      config: {
+        mupot_api_url: API,
+        mupot_tenant: TENANT,
+        flight_source: "orca",
+        stream_watch_ms: 0,
+        fleets: [
+          {
+            name: "fleet-1",
+            host: "host-a",
+            mode: "observe",
+            flight_reporting: true,
+            host_agent_id: HOST_ID,
+            host_key_file: keyFile1,
+            seats: [{ seat: "alpha", delivery_kind: "bot", bot_id: BOT_ALPHA, mupot_agent_id: AGENT_ALPHA, flight_reporting: true, enabled: true }],
+          },
+          {
+            name: "fleet-2",
+            host: "host-a",
+            mode: "observe",
+            flight_reporting: true,
+            host_agent_id: HOST_ID_2,
+            host_key_file: keyFile2,
+            seats: [{ seat: "beta", delivery_kind: "bot", bot_id: BOT_BETA, mupot_agent_id: AGENT_BETA, flight_reporting: true, enabled: true }],
+          },
+        ],
+      },
+      orca,
+      alerter: { alert: () => true, clear() {} },
+      registry: { lookup: () => null },
+      state: { flightStore: { load: () => structuredClone(mem), save: (v) => { mem = structuredClone(v); } }, getCursor: () => 0, setCursor() {}, receipt() {} },
+      host: "host-a",
+      log: (m) => logs.push(m),
+      herdrRunning: () => false,
+      fetchImpl,
+    });
+
+    await svc.tickFlights();
+    await svc.stop();
+
+    assert.deepEqual(landedByHost, [{ hostAgentId: HOST_ID_2, flightId: "flt-has-hid" }]);
+    assert.equal(mem.ctx_with_hid.landed, true);
+    assert.equal(mem.ctx_ambig.landed, false, "must refuse cleanly rather than guessing host credentials");
+    assert.ok(logs.some((l) => l.includes("flt-no-hid") && l.includes("no host credentials available")));
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
