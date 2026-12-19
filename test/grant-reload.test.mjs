@@ -11,7 +11,7 @@ import path from "node:path";
 import { createSeatlink } from "../lib/service.mjs";
 import { openFleetChannel } from "../lib/channel.mjs";
 import { desiredSeats, planReload, reloadOnce, unwokenBots, watchGrantReload, grantReloadEnabled } from "../lib/grant-reload.mjs";
-import { resolveGrantedSeats } from "../lib/grant-watch.mjs";
+import { resolveGrantedSeats, describe as describeRes, stillWaiting } from "../lib/grant-watch.mjs";
 import { whoamiByKey, parseGranted, publicXOf } from "../lib/host-identity.mjs";
 import { whoamiServer } from "./fixtures/whoami-server.mjs";
 
@@ -266,6 +266,65 @@ test("start with grant_reload: the init fleet serves only explicitly mapped gran
   assert.deepEqual(res.config.fleets[0].seats.map((s) => [s.mupot_agent_id, s.bot_id]), [[A1, "bot-juniper"]]);
   assert.deepEqual(res.unmapped.map((a) => a.agent_id), [A2], "Loom is a bot here, but a name is not a mapping");
   assert.equal(config.fleets[0].seats.length, 0, "the config file object is never changed");
+});
+
+test("an older pot that sends no grant list: start keeps the init fleet's seats, and the first reload takes none away", async () => {
+  const fx = fixture({ seats: [seatOf(A1, BOTS[0])], grants: { [A1]: HOST_ID } });
+  // A pot from before `granted`: a signed, valid whoami answer with no grant list in it.
+  const srv = whoamiServer({ registered: { [publicXOf(keys.privateKey)]: HOST_ID } });
+  const fetchImpl = async (url, init) => {
+    const r = await srv.fetchImpl(url, init);
+    const body = await r.json();
+    delete body.granted;
+    return new Response(JSON.stringify(body), { status: r.status, headers: { "content-type": "application/json" } });
+  };
+  const res = await resolveGrantedSeats({ config: fx.fileConfig, host: "h", fetchImpl, listBots: async () => listed(), explicit: true });
+  assert.equal(srv.calls.length, 1);
+  assert.equal(res.state, "approved");
+  assert.equal(res.granted, null, "no answer is never \"nothing granted\"");
+  assert.deepEqual(res.config.fleets[0].seats, [seatOf(A1, BOTS[0])], "start serves the seats as written");
+  let line;
+  assert.doesNotThrow(() => (line = describeRes(res)));
+  assert.ok(!String(line).includes("Waiting for your admin"), "an older pot is not reported as no bot approved yet");
+  assert.equal(stillWaiting(res), false);
+
+  await fx.svc.start();
+  await settle();
+  const out = await fx.reload(res);
+  await settle();
+  assert.deepEqual(out.removed, []);
+  assert.deepEqual(out.added, []);
+  assert.deepEqual([...fx.svc.servedAgents().keys()], [A1], "the seat is intact");
+  assert.equal(fx.svc.seats.get("juniper").transport, "open");
+  assert.ok(fx.pot.hint(A1, 1));
+  await settle();
+  assert.deepEqual(fx.mails.map((m) => m.to), ["bot:bot-juniper"], "and it still wakes its bot");
+  await fx.svc.stop();
+});
+
+test("bot_not_on_computer: mupot moves a served agent to a bot this computer lacks; the old bot is dropped and free for another grantee", async () => {
+  const fileConfig = { fleets: [{ managed_by: "seatlink init", host: "h", seats: [] }] };
+  const d = desiredSeats({ fileConfig, host: "h", bots: listed(), current: new Map([[A1, seatOf(A1, BOTS[0])]]), granted: [grant(A1, "Juniper", "bot-missing"), grant(A2, "Loom", "bot-juniper")] });
+  assert.deepEqual([...d.desired].map(([a, s]) => [a, s.bot_id]), [[A2, "bot-juniper"]]);
+  assert.deepEqual(d.conflicts.map((c) => [c.agent.agent_id, c.why]), [[A1, "bot_not_on_computer"]]);
+
+  const fx = fixture({ seats: [], grants: { [A1]: HOST_ID, [A2]: HOST_ID } });
+  await fx.svc.start();
+  await fx.reload(fx.approved([grant(A1, "Juniper", "bot-juniper")]));
+  await settle();
+  assert.deepEqual([...fx.svc.servedAgents()].map(([a, s]) => [a, s.spec.bot_id]), [[A1, "bot-juniper"]]);
+  const r = await fx.reload(fx.approved([grant(A1, "Juniper", "bot-missing"), grant(A2, "Loom", "bot-juniper")]));
+  await settle();
+  assert.deepEqual(r.removed, ["juniper"], "the old bot is not woken for A1 any more");
+  assert.equal(r.added.length, 1);
+  assert.deepEqual([...fx.svc.servedAgents()].map(([a, s]) => [a, s.spec.bot_id]), [[A2, "bot-juniper"]], "the freed bot now wakes the other grantee");
+  assert.ok(fx.logs.some((l) => l.includes("mupot names an Orca bot this computer does not have")));
+  assert.equal(fx.pot.hint(A1, 1), false, "A1 has no subscription left");
+  assert.ok(fx.pot.hint(A2, 1));
+  await settle();
+  assert.deepEqual(fx.mails.map((m) => m.to), ["bot:bot-juniper"], "one wake, for A2");
+  assert.equal(fx.pot.check(), 0);
+  await fx.svc.stop();
 });
 
 // ── the running service ──────────────────────────────────────────────────────────────────────
