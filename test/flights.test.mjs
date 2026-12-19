@@ -649,3 +649,31 @@ test("client: a refusal carries mupot's detail (short, cleaned) so the caller ca
   assert.equal((await callFlightEndpoint({ ...base, fetchImpl: mk("x\u0000y".padEnd(400, "z")) })).detail.length, 200);
   assert.equal((await callFlightEndpoint({ ...base, fetchImpl: mk(7) })).detail, undefined);
 });
+
+test("Slice 1a default: flight_source defaults to legacy_markers (no Orca record calls or alerts when omitted)", async () => {
+  const alerts = [];
+  let botWorkCalls = 0;
+  let mem = {};
+  const m = fakeMupot();
+  const r = makeFlightReporter({
+    orca: {
+      listWorkers: async () => ({ workers: [{ dispatchId: "ctx_def", outcome: "in_progress", host: "local" }], complete: true }),
+      workerTaskText: async () => "no markers here",
+      listBotWork: async () => { botWorkCalls++; return { items: [] }; },
+      sendBotMail: async () => { throw new Error("must not send alert mail in legacy_markers default"); },
+    },
+    api: "https://pot.example",
+    tenant: "t",
+    hostAgentId: "host1",
+    key: privateKey,
+    agentId: "agent-helper",
+    alerter: { alert: (k, t) => { alerts.push({ k, t }); return true; }, clear() {} },
+    store: { load: () => structuredClone(mem), save: (v) => { mem = structuredClone(v); } },
+    fetchImpl: m.fetchImpl,
+    minGapMs: 0,
+  });
+  await r.tick();
+  assert.equal(botWorkCalls, 0);
+  assert.deepEqual(alerts, []);
+  assert.equal(mem.ctx_def.skipped, "not_this_seat");
+});
