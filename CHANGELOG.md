@@ -24,6 +24,16 @@ newer seatlink is refused with a plain message instead of being misread.
 - **Nothing cut.** A reload opens one new socket for the new agents only; existing subscriptions are
   never touched, and one agent never gets two consumers. A reload that fails half way is finished by
   the next one.
+- **Task handback on a worker's pull request (off unless you turn it on).** With `"handback": true` at
+  the top of `fleets.json`, when a worker of a flight this computer started finishes `succeeded` and its
+  final report names exactly one GitHub pull request, seatlink hands the flight's tasks back for review
+  through a new signed request (`POST /api/fleet/flights/handback`). Transient answers retry a bounded
+  number of times with the same payload; any refusal falls back to today's hand-in, logged once and never
+  alerted. Without the key nothing changes. REFERENCE.md "Task handback" has the details.
+- **Status files have a stability policy.** `receipts.jsonl` and `service-status.json` are now documented
+  for other local tools to read: new keys may appear in any release, and any removal, rename or change of
+  meaning is called out here in its own **Breaking** line. REFERENCE.md "Local status files" says exactly
+  what readers may rely on. No file changes in this release.
 
 ## [0.2.6] — 2026-12-14
 
