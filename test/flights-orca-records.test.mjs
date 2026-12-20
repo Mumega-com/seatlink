@@ -12,6 +12,8 @@ import {
   extractMupotTaskUrls,
   isChildDispatch,
   resolveDispatchOwner,
+  resolveDispatchLineage,
+  lineageFlightCoverage,
   normalizeFlightSource,
   clampMissingGrace,
   clampAlertEscalate,
@@ -3380,5 +3382,320 @@ test("Slice 1d #3(b): mid-tick grant_reload enrollment transition survives in-fl
     assert.ok(mem.ctx_mid_beta.flight_id, "other bot's flight still started cleanly during concurrent reload");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+// ── 10. Reopened / follow-up lineage, multi-task-URL fallback & already-landed reconciliation ─────
+
+test("resolveDispatchLineage: walks followUpOf/retryOfDispatchId chains, stops on cycle/not_found, rethrows transient errors", async () => {
+  const details = {
+    ctx_3: { dispatch: { id: "ctx_3", followUpOf: "ctx_2", depth: 1, creatorDispatchId: null } },
+    ctx_2: { dispatch: { id: "ctx_2", retryOfDispatchId: "ctx_1", depth: 1, creatorDispatchId: null } },
+    ctx_1: { dispatch: { id: "ctx_1", followUpOf: null, depth: 1, creatorDispatchId: null } },
+    ctx_cyc_a: { dispatch: { id: "ctx_cyc_a", followUpOf: "ctx_cyc_b" } },
+    ctx_cyc_b: { dispatch: { id: "ctx_cyc_b", followUpOf: "ctx_cyc_a" } },
+    ctx_pruned_child: { dispatch: { id: "ctx_pruned_child", followUpOf: "ctx_pruned_root" } },
+  };
+  const workerShow = async (id) => {
+    if (id === "ctx_pruned_root") {
+      const e = new Error("not found");
+      e.code = "not_found";
+      throw e;
+    }
+    if (id === "ctx_boom_root") throw new Error("runtime_unavailable");
+    return details[id] ?? { dispatch: { id } };
+  };
+  assert.deepEqual(await resolveDispatchLineage({ dispatchId: "ctx_3", workerShow }), ["ctx_3", "ctx_2", "ctx_1"]);
+  assert.deepEqual(await resolveDispatchLineage({ dispatchId: "ctx_cyc_a", workerShow }), ["ctx_cyc_a", "ctx_cyc_b"]);
+  assert.deepEqual(
+    await resolveDispatchLineage({ dispatchId: "ctx_pruned_child", workerShow }),
+    ["ctx_pruned_child", "ctx_pruned_root"],
+    "not_found ancestor stays in lineage for item lookup",
+  );
+  await assert.rejects(
+    () => resolveDispatchLineage({ dispatchId: "ctx_boom", workerDetail: { dispatch: { id: "ctx_boom", followUpOf: "ctx_boom_root" } }, workerShow }),
+    /runtime_unavailable/,
+  );
+});
+
+test("reopened followUpOf dispatch inherits root-linked Orca item and starts flight without missing_item_link alert", async () => {
+  const h = makeTestHarness({
+    workers: [{ dispatchId: "ctx_followup", state: "ready", outcome: "in_progress", host: "local", agent: "claude/claude-opus-5-5" }],
+    botWork: { [BOT_ALPHA]: [{ dispatchId: "ctx_followup" }] },
+    workerDetails: {
+      ctx_followup: { dispatchId: "ctx_followup", dispatch: { id: "ctx_followup", runId: "run_1", followUpOf: "ctx_root", creatorDispatchId: null, depth: 1 }, worker: { startOptions: { repo: "example-org/example-repo" } } },
+      ctx_root: { dispatchId: "ctx_root", dispatch: { id: "ctx_root", runId: "run_1", followUpOf: null, creatorDispatchId: null, depth: 1 }, worker: { startOptions: { repo: "example-org/example-repo" } } },
+    },
+    botItems: {
+      // Orca keeps link.ref === "ctx_root" and sets latest === "ctx_followup" ("dispatch:ctx_root (now ctx_followup)"),
+      // so `--link dispatch:ctx_followup` returns 0 items while `--link dispatch:ctx_root` returns the item.
+      [BOT_ALPHA]: [
+        {
+          number: 201,
+          owner: { botId: BOT_ALPHA },
+          links: [
+            { kind: "dispatch", ref: "ctx_root", latest: "ctx_followup" },
+            { kind: "url", ref: `${API}/tasks/${TASK_1}` },
+          ],
+        },
+      ],
+    },
+  });
+  await h.tick();
+  await h.tick(65_000);
+  assert.equal(h.mupot.calls.length, 1);
+  assert.equal(h.mupot.calls[0].crid, "ctx_followup");
+  assert.deepEqual(h.mupot.calls[0].p.task_ids, [TASK_1]);
+  assert.equal(h.mem().ctx_followup.flight_id, "flt-1");
+  assert.deepEqual(h.mails, []);
+  assert.deepEqual(h.alerts, []);
+});
+
+test("reopened followUpOf dispatch covered by parent live or landed flight avoids duplicate start and settled_without_flight alerts", async () => {
+  const baseDetails = {
+    ctx_live_child: { dispatchId: "ctx_live_child", dispatch: { id: "ctx_live_child", runId: "run_a", followUpOf: "ctx_live_root", creatorDispatchId: null, depth: 1 }, worker: {} },
+    ctx_live_root: { dispatchId: "ctx_live_root", dispatch: { id: "ctx_live_root", runId: "run_a", followUpOf: null, creatorDispatchId: null, depth: 1 }, worker: {} },
+    ctx_landed_child: { dispatchId: "ctx_landed_child", dispatch: { id: "ctx_landed_child", runId: "run_b", followUpOf: "ctx_landed_root", creatorDispatchId: null, depth: 1 }, worker: {} },
+    ctx_landed_root: { dispatchId: "ctx_landed_root", dispatch: { id: "ctx_landed_root", runId: "run_b", followUpOf: null, creatorDispatchId: null, depth: 1 }, worker: {} },
+    ctx_fast_term: { dispatchId: "ctx_fast_term", dispatch: { id: "ctx_fast_term", runId: "run_b", followUpOf: "ctx_landed_root", creatorDispatchId: null, depth: 1, dispatchedAt: 2_000_000 }, worker: {} },
+  };
+  const h = makeTestHarness({
+    initialMem: {
+      __meta: { botEnabledAt: { [BOT_ALPHA]: 500_000 }, botEnrollmentGen: { [BOT_ALPHA]: 1 }, botEnrollmentAgent: { [BOT_ALPHA]: AGENT_ALPHA } },
+      ctx_live_root: { bot_id: BOT_ALPHA, agent_id: AGENT_ALPHA, host_agent_id: HOST_ID, flight_id: "flt-live", landed: false, task_ids: [TASK_1] },
+      ctx_landed_root: { bot_id: BOT_ALPHA, agent_id: AGENT_ALPHA, host_agent_id: HOST_ID, flight_id: "flt-landed", landed: true, outcome: "succeeded", task_ids: [TASK_2], at: 900_000 },
+    },
+    workers: [
+      { dispatchId: "ctx_live_child", state: "ready", outcome: "in_progress", host: "local" },
+      { dispatchId: "ctx_landed_child", state: "ready", outcome: "in_progress", host: "local" },
+      { dispatchId: "ctx_fast_term", state: "succeeded", host: "local", startedAt: 1_000_000 },
+    ],
+    botWork: {
+      [BOT_ALPHA]: [
+        { dispatchId: "ctx_live_child", startedAt: 1_000_000 },
+        { dispatchId: "ctx_landed_child", startedAt: 1_000_000 },
+        { dispatchId: "ctx_fast_term", startedAt: 1_000_000 },
+      ],
+    },
+    workerDetails: baseDetails,
+    botItems: {
+      [BOT_ALPHA]: [
+        { number: 210, owner: { botId: BOT_ALPHA }, links: [{ kind: "dispatch", ref: "ctx_live_root", latest: "ctx_live_child" }, { kind: "url", ref: `${API}/tasks/${TASK_1}` }] },
+        { number: 211, owner: { botId: BOT_ALPHA }, links: [{ kind: "dispatch", ref: "ctx_landed_root", latest: "ctx_fast_term" }, { kind: "url", ref: `${API}/tasks/${TASK_2}` }] },
+      ],
+    },
+  });
+  await h.tick();
+  assert.equal(h.mupot.calls.length, 0, "must not send duplicate flights/start for tasks already covered in lineage");
+  assert.equal(h.mem().ctx_live_child.skipped, "lineage_flight_live");
+  assert.equal(h.mem().ctx_live_child.parent_flight_id, "flt-live");
+  assert.equal(h.mem().ctx_landed_child.skipped, "lineage_flight_landed");
+  assert.equal(h.mem().ctx_landed_child.parent_flight_id, "flt-landed");
+  assert.equal(h.mem().ctx_fast_term.skipped, "lineage_flight_landed");
+  assert.deepEqual(h.mails, []);
+  assert.deepEqual(h.alerts, []);
+});
+
+test("reopened followUpOf dispatch flies uncovered new task when parent landed older task, and retries after parent failed land", async () => {
+  const h = makeTestHarness({
+    initialMem: {
+      __meta: { botEnabledAt: { [BOT_ALPHA]: 500_000 }, botEnrollmentGen: { [BOT_ALPHA]: 1 }, botEnrollmentAgent: { [BOT_ALPHA]: AGENT_ALPHA } },
+      ctx_parent_ok: { bot_id: BOT_ALPHA, agent_id: AGENT_ALPHA, host_agent_id: HOST_ID, flight_id: "flt-ok", landed: true, outcome: "succeeded", task_ids: [TASK_1], at: 900_000 },
+      ctx_parent_fail: { bot_id: BOT_ALPHA, agent_id: AGENT_ALPHA, host_agent_id: HOST_ID, flight_id: "flt-fail", landed: true, outcome: "failed", task_ids: [TASK_3], at: 900_000 },
+    },
+    workers: [
+      { dispatchId: "ctx_child_new_task", state: "ready", outcome: "in_progress", host: "local" },
+      { dispatchId: "ctx_child_retry_fail", state: "ready", outcome: "in_progress", host: "local" },
+    ],
+    botWork: { [BOT_ALPHA]: [{ dispatchId: "ctx_child_new_task" }, { dispatchId: "ctx_child_retry_fail" }] },
+    workerDetails: {
+      ctx_child_new_task: { dispatchId: "ctx_child_new_task", dispatch: { id: "ctx_child_new_task", runId: "run_1", followUpOf: "ctx_parent_ok", creatorDispatchId: null, depth: 1 }, worker: {} },
+      ctx_parent_ok: { dispatchId: "ctx_parent_ok", dispatch: { id: "ctx_parent_ok", runId: "run_1", followUpOf: null, creatorDispatchId: null, depth: 1 }, worker: {} },
+      ctx_child_retry_fail: { dispatchId: "ctx_child_retry_fail", dispatch: { id: "ctx_child_retry_fail", runId: "run_2", followUpOf: "ctx_parent_fail", creatorDispatchId: null, depth: 1 }, worker: {} },
+      ctx_parent_fail: { dispatchId: "ctx_parent_fail", dispatch: { id: "ctx_parent_fail", runId: "run_2", followUpOf: null, creatorDispatchId: null, depth: 1 }, worker: {} },
+    },
+    botItems: {
+      [BOT_ALPHA]: [
+        { number: 220, owner: { botId: BOT_ALPHA }, links: [{ kind: "dispatch", ref: "ctx_parent_ok" }, { kind: "url", ref: `${API}/tasks/${TASK_1}` }, { kind: "url", ref: `${API}/tasks/${TASK_2}` }] },
+        { number: 221, owner: { botId: BOT_ALPHA }, links: [{ kind: "dispatch", ref: "ctx_parent_fail" }, { kind: "url", ref: `${API}/tasks/${TASK_3}` }] },
+      ],
+    },
+  });
+  await h.tick();
+  const byCrid = new Map(h.mupot.calls.map((c) => [c.crid, c.p.task_ids]));
+  assert.deepEqual(byCrid.get("ctx_child_new_task"), [TASK_2], "filters out parent-landed TASK_1 and flies new TASK_2");
+  assert.deepEqual(byCrid.get("ctx_child_retry_fail"), [TASK_3], "failed parent flight does not block retry for TASK_3");
+  assert.equal(lineageFlightCoverage(h.mem(), ["ctx_child_retry_fail", "ctx_parent_fail"]).ancestors.length, 0);
+  assert.deepEqual(h.alerts, []);
+});
+
+test("multi-task-URL Orca item: falls through newest/last-linked task URL when older task returns 409 flight_task_already_landed", async () => {
+  const landedTasks = new Set([TASK_1]);
+  const h = makeTestHarness({
+    workers: [{ dispatchId: "ctx_multi_ok", state: "ready", outcome: "in_progress", host: "local" }],
+    botWork: { [BOT_ALPHA]: [{ dispatchId: "ctx_multi_ok" }] },
+    botItems: {
+      [BOT_ALPHA]: [
+        {
+          number: 230,
+          owner: { botId: BOT_ALPHA },
+          links: [
+            { kind: "dispatch", ref: "ctx_multi_ok" },
+            { kind: "url", ref: `${API}/tasks/${TASK_1}` },
+            { kind: "url", ref: `${API}/tasks/${TASK_2}` },
+          ],
+        },
+      ],
+    },
+    mupotOpts: {
+      startReply: (p) => (p.task_ids.some((t) => landedTasks.has(t)) ? [409, { error: "flight_task_already_landed" }] : null),
+    },
+  });
+  await h.tick();
+  assert.equal(h.mupot.calls.length, 2, "tries combined [TASK_1, TASK_2], then falls back to newest [TASK_2]");
+  assert.deepEqual(h.mupot.calls[0].p.task_ids, [TASK_1, TASK_2]);
+  assert.deepEqual(h.mupot.calls[1].p.task_ids, [TASK_2]);
+  assert.equal(h.mem().ctx_multi_ok.flight_id, "flt-1");
+  assert.deepEqual(h.mem().ctx_multi_ok.task_ids, [TASK_2]);
+  assert.deepEqual(h.mails, []);
+  assert.deepEqual(h.alerts, []);
+});
+
+test("multi-task-URL Orca item: falls through reverse order across 3 links and fails cleanly only when all are already landed", async () => {
+  // Case A: newest (TASK_3) and middle (TASK_2) are landed, oldest (TASK_1) is open -> succeeds on TASK_1.
+  const landedA = new Set([TASK_2, TASK_3]);
+  const hA = makeTestHarness({
+    workers: [{ dispatchId: "ctx_multi_3", state: "ready", outcome: "in_progress", host: "local" }],
+    botWork: { [BOT_ALPHA]: [{ dispatchId: "ctx_multi_3" }] },
+    botItems: {
+      [BOT_ALPHA]: [
+        {
+          number: 231,
+          owner: { botId: BOT_ALPHA },
+          links: [
+            { kind: "dispatch", ref: "ctx_multi_3" },
+            { kind: "url", ref: `${API}/tasks/${TASK_1}` },
+            { kind: "url", ref: `${API}/tasks/${TASK_2}` },
+            { kind: "url", ref: `${API}/tasks/${TASK_3}` },
+          ],
+        },
+      ],
+    },
+    mupotOpts: {
+      startReply: (p) => (p.task_ids.some((t) => landedA.has(t)) ? [409, { error: "flight_task_already_landed" }] : null),
+    },
+  });
+  await hA.tick();
+  assert.deepEqual(
+    hA.mupot.calls.map((c) => c.p.task_ids),
+    [[TASK_1, TASK_2, TASK_3], [TASK_3], [TASK_2], [TASK_1]],
+    "tries newest-first in reverse link order until open task succeeds",
+  );
+  assert.equal(hA.mem().ctx_multi_3.flight_id, "flt-1");
+  assert.deepEqual(hA.mem().ctx_multi_3.task_ids, [TASK_1]);
+  assert.deepEqual(hA.alerts, []);
+
+  // Case B: ALL linked task URLs are already landed -> fails cleanly with flight_start_refused once.
+  const hAll = makeTestHarness({
+    workers: [{ dispatchId: "ctx_multi_all_landed", state: "ready", outcome: "in_progress", host: "local" }],
+    botWork: { [BOT_ALPHA]: [{ dispatchId: "ctx_multi_all_landed" }] },
+    botItems: {
+      [BOT_ALPHA]: [
+        {
+          number: 232,
+          owner: { botId: BOT_ALPHA },
+          links: [
+            { kind: "dispatch", ref: "ctx_multi_all_landed" },
+            { kind: "url", ref: `${API}/tasks/${TASK_1}` },
+            { kind: "url", ref: `${API}/tasks/${TASK_2}` },
+          ],
+        },
+      ],
+    },
+    mupotOpts: {
+      startReply: () => [409, { error: "flight_task_already_landed" }],
+    },
+  });
+  await hAll.tick();
+  await hAll.tick(600_000);
+  assert.deepEqual(
+    hAll.mupot.calls.map((c) => c.p.task_ids),
+    [[TASK_1, TASK_2], [TASK_2], [TASK_1]],
+  );
+  assert.equal(hAll.mem().ctx_multi_all_landed.skipped, "refused:flight_task_already_landed");
+  assert.equal(hAll.alerts.length, 1);
+  assert.equal(hAll.alerts[0].key, "flights:flight_start_refused:ctx_multi_all_landed");
+});
+
+test("already-landed reconciliation: 409 flight_not_live with flight_status=landed reconciles cleanly; failed/cancelled/unknown still alert", async () => {
+  // 1. 409 flight_not_live + flight_status: "landed" -> reconciles cleanly, ZERO alert, ZERO error
+  const hLanded = makeTestHarness({
+    workers: [{ dispatchId: "ctx_already_landed", state: "ready", outcome: "in_progress", host: "local" }],
+    botWork: { [BOT_ALPHA]: [{ dispatchId: "ctx_already_landed" }] },
+    botItems: {
+      [BOT_ALPHA]: [{ number: 240, owner: { botId: BOT_ALPHA }, links: [{ kind: "dispatch", ref: "ctx_already_landed" }, { kind: "url", ref: `${API}/tasks/${TASK_1}` }] }],
+    },
+    mupotOpts: {
+      landReply: () => [409, { error: "flight_not_live", flight_status: "landed" }],
+    },
+  });
+  await hLanded.tick();
+  hLanded.state.workers = [{ dispatchId: "ctx_already_landed", state: "succeeded", host: "local" }];
+  const resLanded = await hLanded.tick();
+  assert.equal(resLanded.errors, 0);
+  assert.equal(hLanded.mem().ctx_already_landed.landed, true);
+  assert.equal(hLanded.mem().ctx_already_landed.settled, "landed");
+  assert.deepEqual(hLanded.mails, []);
+  assert.deepEqual(hLanded.alerts, []);
+  await hLanded.tick(60_000);
+  assert.equal(hLanded.mupot.calls.filter((c) => c.op === "land").length, 1, "already-landed flight is never retried");
+
+  // 2. Pending land retry later receives 409 flight_not_live + flight_status: "landed" -> reconciles cleanly
+  let pendingOnce = true;
+  const hPending = makeTestHarness({
+    workers: [{ dispatchId: "ctx_pend_landed", state: "ready", outcome: "in_progress", host: "local" }],
+    botWork: { [BOT_ALPHA]: [{ dispatchId: "ctx_pend_landed" }] },
+    botItems: {
+      [BOT_ALPHA]: [{ number: 241, owner: { botId: BOT_ALPHA }, links: [{ kind: "dispatch", ref: "ctx_pend_landed" }, { kind: "url", ref: `${API}/tasks/${TASK_1}` }] }],
+    },
+    mupotOpts: {
+      landReply: () => (pendingOnce ? (pendingOnce = false, [409, { error: "flight_tasks_incomplete" }]) : [409, { error: "flight_not_live", flight_status: "landed" }]),
+    },
+  });
+  await hPending.tick();
+  hPending.state.workers = [{ dispatchId: "ctx_pend_landed", state: "succeeded", host: "local" }];
+  await hPending.tick();
+  assert.equal(hPending.mem().ctx_pend_landed.landed, "pending");
+  const resRetry = await hPending.tick(35_000);
+  assert.equal(resRetry.errors, 0);
+  assert.equal(hPending.mem().ctx_pend_landed.landed, true);
+  assert.equal(hPending.mem().ctx_pend_landed.settled, "landed");
+  assert.equal(hPending.mem().ctx_pend_landed.nextAt, undefined);
+  assert.deepEqual(hPending.alerts, []);
+
+  // 3. 409 flight_not_live with flight_status: "failed", "cancelled", cancelled-landed, or missing -> MUST still alert flight_land_refused
+  for (const [label, body] of [
+    ["failed", { error: "flight_not_live", flight_status: "failed" }],
+    ["cancelled", { error: "flight_not_live", flight_status: "cancelled" }],
+    ["landed_cancelled", { error: "flight_not_live", flight_status: "landed", flight_cancelled: true }],
+    ["missing_status", { error: "flight_not_live" }],
+  ]) {
+    const did = `ctx_notlive_${label}`;
+    const hRef = makeTestHarness({
+      workers: [{ dispatchId: did, state: "ready", outcome: "in_progress", host: "local" }],
+      botWork: { [BOT_ALPHA]: [{ dispatchId: did }] },
+      botItems: {
+        [BOT_ALPHA]: [{ number: 242, owner: { botId: BOT_ALPHA }, links: [{ kind: "dispatch", ref: did }, { kind: "url", ref: `${API}/tasks/${TASK_1}` }] }],
+      },
+      mupotOpts: { landReply: () => [409, body] },
+    });
+    await hRef.tick();
+    hRef.state.workers = [{ dispatchId: did, state: "succeeded", host: "local" }];
+    const r = await hRef.tick();
+    assert.equal(r.errors, 1, label);
+    assert.equal(hRef.mem()[did].landed, "refused", label);
+    assert.equal(hRef.alerts.length, 1, label);
+    assert.equal(hRef.alerts[0].key, `flights:flight_land_refused:${did}`, label);
+    assert.equal(hRef.mails.length, 1, label);
   }
 });

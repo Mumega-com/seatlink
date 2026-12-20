@@ -616,3 +616,173 @@ test("service: `handback: true` in fleets.json reaches the reporter; without it 
     assert.ok(s.calls.some((c) => c.op === "land"));
   }
 });
+
+test("draft: ..git / ...git / .git.git suffix normalization edge cases are rejected while valid .git suffixes normalize", () => {
+  for (const bad of [
+    "https://github.com/example-org/..git/pull/1",
+    "https://github.com/example-org/...git/pull/2",
+    "https://github.com/example-org/.git.git/pull/3",
+  ]) {
+    assert.deepEqual(extractPrUrls(bad), [], bad);
+  }
+  assert.deepEqual(extractPrUrls("https://github.com/example-org/example-repo.git/pull/42"), [PR]);
+  assert.deepEqual(extractPrUrls("https://github.com/example-org/.github.git/pull/6"), ["https://github.com/example-org/.github/pull/6"]);
+});
+
+test("legacy multi-target handback: runLegacyStart persists agent_id so whoami handback:false is honored per agent", async () => {
+  const s = fakeServer({
+    whoami: () => [200, {
+      ok: true,
+      agent_id: "host1",
+      tenant: "t",
+      granted: [
+        { agent_id: "agent-a", handback: true },
+        { agent_id: "agent-b", handback: false },
+      ],
+    }],
+  });
+  let mem = {};
+  let clock = 1_000_000;
+  const workers = [
+    { dispatchId: "ctx_a", outcome: "in_progress", host: "local" },
+    { dispatchId: "ctx_b", outcome: "in_progress", host: "local" },
+  ];
+  const texts = {
+    ctx_a: TXT([T1]).replace("agent-helper", "agent-a"),
+    ctx_b: TXT([T2]).replace("agent-helper", "agent-b"),
+  };
+  const r = makeFlightReporter({
+    orca: {
+      listWorkers: async () => ({ workers }),
+      workerTaskText: async (id) => texts[id],
+      workerReport: async () => REPORT,
+    },
+    api: "https://x",
+    tenant: "t",
+    hostAgentId: "host1",
+    key: privateKey,
+    legacyTargets: [
+      { agentId: "agent-a", hostAgentId: "host1", key: privateKey, tenant: "t", api: "https://x" },
+      { agentId: "agent-b", hostAgentId: "host1", key: privateKey, tenant: "t", api: "https://x" },
+    ],
+    store: { load: () => mem, save: (v) => (mem = structuredClone(v)) },
+    fetchImpl: s.fetchImpl,
+    minGapMs: 0,
+    now: () => clock,
+    handback: true,
+  });
+  await r.tick();
+  assert.equal(mem.ctx_a.agent_id, "agent-a", "runLegacyStart must persist agent_id");
+  assert.equal(mem.ctx_b.agent_id, "agent-b", "runLegacyStart must persist agent_id");
+
+  workers[0] = { dispatchId: "ctx_a", outcome: "succeeded", state: "succeeded", host: "local" };
+  workers[1] = { dispatchId: "ctx_b", outcome: "succeeded", state: "succeeded", host: "local" };
+  await r.tick();
+
+  const hbCalls = s.calls.filter((c) => c.op === "handback");
+  assert.equal(hbCalls.length, 1, "only agent-a (handback:true) hands back; agent-b (handback:false) must be skipped");
+  assert.equal(hbCalls[0].p.task_id, T1);
+  assert.equal(mem.ctx_a.handback.state, "done");
+  assert.equal(mem.ctx_b.handback.state, "fallback");
+  assert.equal(mem.ctx_b.handback.reason, "handback_off_for_agent");
+});
+
+test("legacy pre-existing records without agent_id (multi-target and mixed Orca mode) still honor whoami handback:false", async () => {
+  // 1. Two legacy targets, pre-existing persisted record without agent_id:
+  //    - ctx_text resolves agent-b from workerTaskText -> skipped
+  //    - ctx_notext cannot read workerTaskText -> fails closed because a candidate on host1 has handback:false
+  const s1 = fakeServer({
+    whoami: () => [200, {
+      ok: true,
+      agent_id: "host1",
+      tenant: "t",
+      granted: [
+        { agent_id: "agent-a", handback: true },
+        { agent_id: "agent-b", handback: false },
+      ],
+    }],
+  });
+  s1.flights.set("ctx_text", { id: "f-1", status: "running", crid: "ctx_text" });
+  s1.flights.set("ctx_notext", { id: "f-2", status: "running", crid: "ctx_notext" });
+  let mem1 = {
+    ctx_text: { flight_id: "f-1", host_agent_id: "host1", landed: false, task_ids: [T1] },
+    ctx_notext: { flight_id: "f-2", host_agent_id: "host1", landed: false, task_ids: [T2] },
+  };
+  const r1 = makeFlightReporter({
+    orca: {
+      listWorkers: async () => ({
+        workers: [
+          { dispatchId: "ctx_text", outcome: "succeeded", state: "succeeded", host: "local" },
+          { dispatchId: "ctx_notext", outcome: "succeeded", state: "succeeded", host: "local" },
+        ],
+      }),
+      workerTaskText: async (id) => {
+        if (id === "ctx_text") return TXT([T1]).replace("agent-helper", "agent-b");
+        throw new Error("task gone");
+      },
+      workerReport: async () => REPORT,
+    },
+    api: "https://x",
+    tenant: "t",
+    hostAgentId: "host1",
+    key: privateKey,
+    legacyTargets: [
+      { agentId: "agent-a", hostAgentId: "host1", key: privateKey, tenant: "t", api: "https://x" },
+      { agentId: "agent-b", hostAgentId: "host1", key: privateKey, tenant: "t", api: "https://x" },
+    ],
+    store: { load: () => mem1, save: (v) => (mem1 = structuredClone(v)) },
+    fetchImpl: s1.fetchImpl,
+    minGapMs: 0,
+    handback: true,
+  });
+  await r1.tick();
+  assert.equal(s1.calls.filter((c) => c.op === "handback").length, 0, "neither record may bypass handback:false");
+  assert.equal(mem1.ctx_text.agent_id, "agent-b");
+  assert.equal(mem1.ctx_text.handback.reason, "handback_off_for_agent");
+  assert.equal(mem1.ctx_notext.handback.reason, "handback_off_for_agent");
+
+  // 2. Mixed / Orca mode with an existing legacy flight record lacking agent_id: honors handback:false
+  const BOT_A = "00000000-0000-4000-8000-000000000003";
+  const s2 = fakeServer({
+    whoami: () => [200, {
+      ok: true,
+      agent_id: "host1",
+      tenant: "t",
+      granted: [
+        { agent_id: "agent-orca", handback: true },
+        { agent_id: "agent-legacy", handback: false },
+      ],
+    }],
+  });
+  s2.flights.set("ctx_mixed_leg", { id: "f-leg", status: "running", crid: "ctx_mixed_leg" });
+  let mem2 = {
+    ctx_mixed_leg: { flight_id: "f-leg", host_agent_id: "host1", source: "legacy_markers", landed: false, task_ids: [T1] },
+  };
+  const r2 = makeFlightReporter({
+    orca: {
+      listWorkers: async () => ({
+        workers: [{ dispatchId: "ctx_mixed_leg", outcome: "succeeded", state: "succeeded", host: "local" }],
+        complete: true,
+      }),
+      listBotWork: async () => ({ items: [] }),
+      workerReport: async () => REPORT,
+    },
+    api: "https://x",
+    tenant: "t",
+    hostAgentId: "host1",
+    key: privateKey,
+    flightSource: "orca",
+    targetsForBot: () => new Map([[BOT_A, { agentId: "agent-orca", hostAgentId: "host1", key: privateKey, tenant: "t", api: "https://x" }]]),
+    legacyTargets: [
+      { agentId: "agent-legacy", hostAgentId: "host1", key: privateKey, tenant: "t", api: "https://x" },
+    ],
+    store: { load: () => mem2, save: (v) => (mem2 = structuredClone(v)) },
+    fetchImpl: s2.fetchImpl,
+    minGapMs: 0,
+    handback: true,
+  });
+  await r2.tick();
+  assert.equal(s2.calls.filter((c) => c.op === "handback").length, 0, "mixed mode must honor handback:false for legacy record");
+  assert.equal(mem2.ctx_mixed_leg.handback.state, "fallback");
+  assert.equal(mem2.ctx_mixed_leg.handback.reason, "handback_off_for_agent");
+});
