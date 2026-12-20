@@ -5,9 +5,10 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { callFlightEndpoint, canonicalFlightMessage, handbackRequestKey, handbackFlightTask, handbackBody, parseHandbackAnswer, FLIGHT_OPS } from "../lib/flights-client.mjs";
-import { makeFlightReporter, extractPrUrls, buildHandbackDraft, HANDBACK_MAX_TRIES, HANDBACK_MAX_PAYLOAD_BYTES } from "../lib/flights.mjs";
+import { callFlightEndpoint, canonicalFlightMessage, handbackRequestKey, handbackFlightTask, handbackBody, parseHandbackAnswer, handbackRetryable, FLIGHT_OPS } from "../lib/flights-client.mjs";
+import { makeFlightReporter, extractPrUrls, buildHandbackDraft, HANDBACK_MAX_TRIES, HANDBACK_MAX_PAYLOAD_BYTES, HANDBACK_MAX_CALLS_PER_PASS, HANDBACK_TIMEOUT_MS, HANDBACK_WHOAMI_TTL_MS } from "../lib/flights.mjs";
 import { makeOrca } from "../lib/orca.mjs";
+import { parseGranted, whoamiByKey } from "../lib/host-identity.mjs";
 
 const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
 const T1 = "11111111-2222-3333-4444-555555555555";
@@ -19,12 +20,19 @@ const sha256hex = (s) => crypto.createHash("sha256").update(s, "utf8").digest("h
 
 // A server for the flight door: verifies the envelope + signature, refuses reused nonces, starts/lands flights and
 // answers handback per `handback(p, req)` -> [status, body]. Default: the documented 200, idempotent on replay.
-function fakeServer({ handback = null } = {}) {
+// whoami (POST /api/fleet/events/whoami) answers per `whoami()` -> [status, body]; default 404 (an older mupot).
+function fakeServer({ handback = null, whoami = null } = {}) {
   const flights = new Map();
   const handed = new Map(); // `${flight}:${task}` -> payload text
   const calls = [];
+  const whoamiCalls = [];
   const nonces = new Set();
   const fetchImpl = async (url, init) => {
+    if (url.endsWith("/api/fleet/events/whoami")) {
+      whoamiCalls.push(JSON.parse(init.body));
+      const [status, body] = whoami ? whoami() : [404, { error: "not_found" }];
+      return { ok: status < 300, status, headers: { get: () => "application/json" }, json: async () => body, text: async () => JSON.stringify(body) };
+    }
     const op = url.split("/").pop();
     assert.ok(url.endsWith(`/api/fleet/flights/${op}`));
     const req = JSON.parse(init.body);
@@ -62,13 +70,13 @@ function fakeServer({ handback = null } = {}) {
     // land: with the task handed back the governed land is pending (the gate has not decided yet), as today.
     return reply(409, { error: "land_requires_independent_verdict" });
   };
-  return { fetchImpl, flights, calls, handed };
+  return { fetchImpl, flights, calls, handed, whoamiCalls };
 }
 
-function harness({ workers, tasks = [T1], report = REPORT, handback, server = {}, workerReport = null, alerter = null }) {
-  const s = fakeServer(server);
-  let mem = {};
-  let clock = 1_000_000;
+function harness({ workers, tasks = [T1], report = REPORT, handback, server = {}, s: shared = null, mem: initialMem = {}, fence, call, workerReport = null, alerter = null, clock: startClock = 1_000_000 }) {
+  const s = shared ?? fakeServer(server);
+  let mem = structuredClone(initialMem);
+  let clock = startClock;
   const logs = [];
   let reportReads = 0;
   const orca = {
@@ -82,7 +90,7 @@ function harness({ workers, tasks = [T1], report = REPORT, handback, server = {}
   const r = makeFlightReporter({
     orca, api: "https://x", tenant: "t", hostAgentId: "host1", key: privateKey, agentId: "agent-helper",
     store: { load: () => mem, save: (v) => (mem = structuredClone(v)) }, log: (l) => logs.push(l), fetchImpl: s.fetchImpl,
-    minGapMs: 0, now: () => clock, alerter, ...(handback === undefined ? {} : { handback }),
+    minGapMs: 0, now: () => clock, alerter, ...(handback === undefined ? {} : { handback }), ...(fence ? { fence } : {}), ...(call ? { call } : {}),
   });
   return { s, r, logs, mem: () => mem, reportReads: () => reportReads, tick: (ms = 0) => ((clock += ms), r.tick()) };
 }
@@ -129,7 +137,7 @@ test("client: a signed handback call, 200 parsed; a replay answers idempotent_re
   assert.equal((await handbackFlightTask({ ...args, flightClientRequestId: "" })).reason, "bad_client_request_id");
 });
 
-test("client: handback errors are classified: replay/5xx/pr_unverified/grant_check transient; every 404 and other 4xx final", async () => {
+test("client: handback errors are classified by status: 409 replay and any 5xx transient; every 404 and other 4xx final", async () => {
   const hb = (status, error) => callFlightEndpoint({
     api: "https://x", tenant: "t", hostAgentId: "h", key: privateKey, op: "handback", clientRequestId: handbackRequestKey("ctx_1"), body: { flight_id: "f", task_id: "t" },
     fetchImpl: async () => ({ ok: false, status, text: async () => (error === null ? "Not Found" : JSON.stringify({ error })) }),
@@ -137,7 +145,12 @@ test("client: handback errors are classified: replay/5xx/pr_unverified/grant_che
   for (const [st, code] of [[409, "replay"], [503, "handback_pr_unverified"], [503, "grant_check_unavailable"], [500, "internal"], [502, null]]) {
     assert.equal((await hb(st, code)).retry, true, `${st} ${code}`);
   }
-  for (const [st, code] of [[404, "not_available"], [404, null], [404, "flight_not_found"], [403, "handback_not_enabled"], [403, "not_granted"], [409, "handback_already_used"], [409, "task_not_in_progress"], [409, "handback_request_key_mismatch"], [409, "flight_not_live"], [400, "bad_request"]]) {
+  for (const [st, code] of [[503, "replay"], [500, "handback_already_used"], [504, null]]) {
+    assert.equal((await hb(st, code)).retry, true, `${st} ${code}: any 5xx is transient`);
+  }
+  for (const [st, code] of [[404, "not_available"], [404, null], [404, "flight_not_found"], [403, "handback_not_enabled"], [403, "not_granted"], [409, "handback_already_used"], [409, "task_not_in_progress"], [409, "handback_request_key_mismatch"], [409, "flight_not_live"], [400, "bad_request"],
+    // A transient code name under the wrong status is final: the code is bound to its documented status.
+    [404, "replay"], [400, "replay"], [403, "replay"], [404, "handback_pr_unverified"], [404, "grant_check_unavailable"], [409, "handback_pr_unverified"], [409, "grant_check_unavailable"], [400, "agent_check_unavailable"], [409, "agent_check_unavailable"]]) {
     const r = await hb(st, code);
     assert.equal(r.retry, false, `${st} ${code}`);
     assert.equal(r.pending, undefined, "handback refusals are never a pending land");
@@ -149,6 +162,21 @@ test("client: handback errors are classified: replay/5xx/pr_unverified/grant_che
 });
 
 // ── draft (the worker's report) ───────────────────────────────────────────────────────────────────────────
+
+test("draft: the PR URL must stand on its own: a clean left boundary, no '.'/'..'/'.git' repo, nothing glued on", () => {
+  for (const ok of [`PR: ${PR}`, `(${PR})`, `[link](${PR})`, `<${PR}>`, `"${PR}"`, `**${PR}**`, `${PR}.`, `${PR}/files`, `${PR}#discussion`, `- ${PR}, done`]) {
+    assert.deepEqual(extractPrUrls(ok), [PR], ok);
+  }
+  for (const bad of [
+    `x${PR}`, `see:${PR}`, `https://evil.example/?u=${PR}`, `https://evil.example/${PR}`, `a.${PR}`, `=${PR}`, `%2F${PR}`,
+    "https://github.com/o/./pull/1", "https://github.com/o/../pull/1", "https://github.com/o/.git/pull/1", "https://github.com/-o/r/pull/1",
+    `${PR}-x`, `${PR}_x`, `${PR}abc`, "https://github.com.evil.example/o/r/pull/1",
+  ]) {
+    assert.deepEqual(extractPrUrls(bad), [], bad);
+  }
+  assert.deepEqual(extractPrUrls("https://github.com/o/.github/pull/6"), ["https://github.com/o/.github/pull/6"], "a dot-led repo name is still a repo");
+  assert.equal(buildHandbackDraft({ outcome: "succeeded", subject: "done", body: `redirect https://evil.example/r?to=${PR}` }).reason, "no_pr_url");
+});
 
 test("draft: exactly one distinct GitHub PR URL is required; none or several means no handback", () => {
   assert.deepEqual(extractPrUrls(`see ${PR}. Also ${PR}/files and ${PR.toUpperCase().replace("HTTPS://GITHUB.COM", "https://github.com")}`), [PR]);
@@ -172,19 +200,50 @@ test("draft: the result is cleaned and capped so the signed payload stays under 
   assert.ok(bytes <= HANDBACK_MAX_PAYLOAD_BYTES, `${bytes} bytes`);
 });
 
+// An Orca CLI stand-in: worker-show per dispatch, one task-list. `dispatches`: id -> { taskId, terminal }.
+const orcaExec = ({ dispatches, tasks }) => (cli, args, opts, cb) => {
+  if (args[1] === "worker-show") {
+    const id = args[args.indexOf("--dispatch") + 1];
+    const d = dispatches[id];
+    return cb(null, JSON.stringify({ ok: true, result: d ? { dispatchId: id, runId: "run_1", ...d } : {} }));
+  }
+  return cb(null, JSON.stringify({ ok: true, result: { tasks } }));
+};
+const wr = (o) => JSON.stringify({ provenance: "worker_report", outcome: "succeeded", subject: "S", body: "B", ...o });
+
 test("orca.workerReport reads the worker's report from the dispatch task's result; no report is null", async () => {
-  const exec = (cli, args, opts, cb) => {
-    if (args[1] === "worker-show") return cb(null, JSON.stringify({ ok: true, result: { runId: "run_1", taskId: "task_1" } }));
-    return cb(null, JSON.stringify({ ok: true, result: { tasks: [
-      { id: "task_0", result: JSON.stringify({ provenance: "worker_report", outcome: "failed", subject: "no", body: "no" }) },
-      { id: "task_1", result: JSON.stringify({ provenance: "worker_report", outcome: "succeeded", subject: "S", body: "B" }) },
-    ] } }));
-  };
+  const exec = orcaExec({ dispatches: { ctx_1: { taskId: "task_1", terminal: "term_a" } }, tasks: [
+    { id: "task_0", result: wr({ outcome: "failed", reportedBy: "term_a" }) },
+    { id: "task_1", dispatch_id: null, result: wr({ reportedBy: "term_a", completedBy: "term_a" }) },
+  ] });
   assert.deepEqual(await makeOrca({ cli: "orca", exec }).workerReport("ctx_1"), { outcome: "succeeded", subject: "S", body: "B" });
-  const none = (cli, args, opts, cb) => cb(null, JSON.stringify({ ok: true, result: args[1] === "worker-show" ? { runId: "r", taskId: "t" } : { tasks: [{ id: "t", result: null }] } }));
+  const none = orcaExec({ dispatches: { ctx_1: { taskId: "t", terminal: "term_a" } }, tasks: [{ id: "t", result: null }] });
   assert.equal(await makeOrca({ cli: "orca", exec: none }).workerReport("ctx_1"), null);
   const noRun = (cli, args, opts, cb) => cb(null, JSON.stringify({ ok: true, result: {} }));
   await assert.rejects(makeOrca({ cli: "orca", exec: noRun }).workerReport("ctx_1"), "no run/task yet is a failed read, not 'no report'");
+});
+
+test("orca.workerReport is dispatch-scoped: a report from a later dispatch of the same task is never returned for an earlier one", async () => {
+  // One Orca task, dispatched twice (a retry). Its `result` holds the LATER dispatch's report.
+  const dispatches = { ctx_1: { taskId: "task_1", terminal: "term_first" }, ctx_2: { taskId: "task_1", terminal: "term_second" } };
+  const later = wr({ body: "later PR https://github.com/o/r/pull/2", reportedBy: "term_second", completedBy: "term_second" });
+  const orcaFor = (tasks) => makeOrca({ cli: "orca", exec: orcaExec({ dispatches, tasks }) });
+  assert.equal(await orcaFor([{ id: "task_1", result: later }]).workerReport("ctx_1"), null, "settling ctx_1 must not hand back ctx_2's PR");
+  assert.equal((await orcaFor([{ id: "task_1", result: later }]).workerReport("ctx_2")).body, "later PR https://github.com/o/r/pull/2");
+  // The task row names its current dispatch: a later one owns the task even if the terminal matched.
+  const first = wr({ reportedBy: "term_first", completedBy: "term_first" });
+  assert.equal(await orcaFor([{ id: "task_1", dispatch_id: "ctx_2", result: first }]).workerReport("ctx_1"), null);
+  assert.ok(await orcaFor([{ id: "task_1", dispatch_id: "ctx_1", result: first }]).workerReport("ctx_1"));
+  // A report that names another dispatch, or whose reporter fields disagree, is not this dispatch's.
+  assert.equal(await orcaFor([{ id: "task_1", result: wr({ reportedBy: "term_first", dispatchId: "ctx_2" }) }]).workerReport("ctx_1"), null);
+  assert.equal(await orcaFor([{ id: "task_1", result: wr({ reportedBy: "term_first", completedBy: "term_second" }) }]).workerReport("ctx_1"), null);
+  // No provenance to check (no reporter field, or no terminal named for the dispatch): null, never a guess.
+  assert.equal(await orcaFor([{ id: "task_1", result: wr({}) }]).workerReport("ctx_1"), null);
+  const noTerminal = makeOrca({ cli: "orca", exec: orcaExec({ dispatches: { ctx_1: { taskId: "task_1" } }, tasks: [{ id: "task_1", result: first }] }) });
+  assert.equal(await noTerminal.workerReport("ctx_1"), null);
+  // worker-show answering for another dispatch id is not this dispatch.
+  const wrongShow = (cli, args, opts, cb) => cb(null, JSON.stringify({ ok: true, result: args[1] === "worker-show" ? { dispatchId: "ctx_9", runId: "run_1", taskId: "task_1", terminal: "term_first" } : { tasks: [{ id: "task_1", result: first }] } }));
+  assert.equal(await makeOrca({ cli: "orca", exec: wrongShow }).workerReport("ctx_1"), null);
 });
 
 // ── reporter ──────────────────────────────────────────────────────────────────────────────────────────────
@@ -338,9 +397,206 @@ test("ON: a pending handback on a flight that has since landed stops without a c
   assert.equal(h.mem().ctx_1.handback.reason, "flight_settled");
 });
 
-test("service: `handback: true` in fleets.json reaches the reporter; without it nothing is handed back", async () => {
+test("ON: the frozen draft is saved to flights.json BEFORE the first request; a crash after mupot accepted replays identical bytes", async () => {
+  const w = running();
+  let crashed = false;
+  let savedAtFirstSend = null;
+  const s = fakeServer();
+  const orig = s.fetchImpl;
+  let h;
+  s.fetchImpl = async (url, init) => {
+    if (url.endsWith("/handback") && savedAtFirstSend === null) savedAtFirstSend = structuredClone(h.mem().ctx_1?.handback ?? null);
+    const res = await orig(url, init);
+    if (url.endsWith("/handback")) crashed = true; // mupot accepted; the process dies before anything else is saved
+    return res;
+  };
+  h = harness({ workers: w, handback: true, s, fence: () => !crashed });
+  await h.tick();
+  settle(w);
+  await h.tick().catch(() => {});
+  assert.equal(savedAtFirstSend?.pr_url, PR, "the draft was on disk when the first request went out");
+  assert.equal(savedAtFirstSend?.result, `PR opened\n\n${REPORT.body}`);
+  assert.equal(savedAtFirstSend?.tasks[T1].state, "pending");
+  const first = s.calls.filter((c) => c.op === "handback");
+  assert.equal(first.length, 1);
+  assert.equal(h.mem().ctx_1.landed, false, "nothing after the request was saved (the crash)");
+  // Restart: same flights.json and server; the worker's report has since changed. The frozen bytes are replayed
+  // (no new read), still ahead of the land, and mupot answers idempotently.
+  const h2 = harness({ workers: w, handback: true, s, mem: h.mem(), report: { outcome: "succeeded", subject: "edited", body: "https://github.com/o/r/pull/9" } });
+  await h2.tick();
+  const sent = s.calls.filter((c) => c.op === "handback");
+  assert.equal(sent.length, 2);
+  assert.equal(sent[1].req.payload, sent[0].req.payload, "byte-identical payload after the restart");
+  assert.notEqual(sent[1].req.nonce, sent[0].req.nonce);
+  assert.equal(h2.reportReads(), 0, "the report is not read again");
+  assert.deepEqual(s.calls.slice(-2).map((c) => c.op), ["handback", "land"], "replayed before the land");
+  assert.equal(h2.mem().ctx_1.handback.state, "done");
+  assert.equal(h2.mem().ctx_1.handback.tasks[T1].idempotent_replay, true);
+});
+
+test("ON: sequential handbacks before the land are bounded: at most HANDBACK_MAX_CALLS_PER_PASS calls, each with a short timeout", async () => {
+  const many = Array.from({ length: HANDBACK_MAX_CALLS_PER_PASS + 3 }, (_, i) => `${String(i).padStart(8, "0")}-2222-3333-4444-555555555555`);
+  const w = running();
+  const timeouts = [];
+  const h = harness({ workers: w, handback: true, tasks: many, call: (args) => (args.op === "handback" && timeouts.push(args.timeoutMs), callFlightEndpoint(args)) });
+  await h.tick();
+  settle(w);
+  await h.tick();
+  const ops = h.s.calls.map((c) => c.op);
+  const landAt = ops.indexOf("land");
+  assert.equal(ops.slice(0, landAt).filter((o) => o === "handback").length, HANDBACK_MAX_CALLS_PER_PASS, "the land waits for at most the cap");
+  assert.ok(timeouts.length > 0 && timeouts.every((t) => t === HANDBACK_TIMEOUT_MS));
+  await h.tick(1_000);
+  assert.equal(h.s.calls.filter((c) => c.op === "handback").length, many.length, "the rest go out on later passes, after the land");
+  assert.equal(new Set(h.s.calls.filter((c) => c.op === "handback").map((c) => c.p.task_id)).size, many.length, "each task once");
+  assert.equal(h.mem().ctx_1.handback.state, "done");
+});
+
+test("ON: a settled handback drops the result prose from flights.json (accepted or final fallback); a pending one keeps it", async () => {
+  const w = running();
+  const h = harness({ workers: w, handback: true });
+  await h.tick();
+  settle(w);
+  await h.tick();
+  assert.equal(h.mem().ctx_1.handback.state, "done");
+  assert.equal("result" in h.mem().ctx_1.handback, false);
+  assert.equal(h.mem().ctx_1.handback.pr_url, PR, "the PR URL is kept");
+  for (const answer of [[403, { error: "handback_not_enabled" }], [503, { error: "grant_check_unavailable" }]]) {
+    const w2 = running();
+    const h2 = harness({ workers: w2, handback: true, server: { handback: () => answer } });
+    await h2.tick();
+    settle(w2);
+    await h2.tick();
+    if (answer[0] === 503) {
+      assert.equal(h2.mem().ctx_1.handback.state, "pending");
+      assert.equal(typeof h2.mem().ctx_1.handback.result, "string", "a pending handback keeps its frozen result");
+      for (let i = 0; i < 20; i++) await h2.tick(600_000);
+    }
+    assert.equal(h2.mem().ctx_1.handback.state, "fallback");
+    assert.equal("result" in h2.mem().ctx_1.handback, false, `${answer[0]}: dropped once settled`);
+  }
+  const w3 = running();
+  const h3 = harness({ workers: w3, handback: true, server: { handback: () => [503, { error: "internal" }] } });
+  await h3.tick();
+  settle(w3);
+  await h3.tick();
+  h3.mem().ctx_1.landed = true;
+  await h3.tick(600_000);
+  assert.equal(h3.mem().ctx_1.handback.reason, "flight_settled");
+  assert.equal("result" in h3.mem().ctx_1.handback, false);
+});
+
+test("whoami: an optional boolean `handback` per granted agent is parsed; anything else is left out", async () => {
+  const A = "agent-helper";
+  assert.equal(parseGranted([{ agent_id: A, handback: true }])[0].handback, true);
+  assert.equal(parseGranted([{ agent_id: A, handback: false }])[0].handback, false);
+  assert.equal("handback" in parseGranted([{ agent_id: A }])[0], false, "omitted stays omitted");
+  for (const v of ["false", 0, 1, null, {}, "true"]) assert.equal("handback" in parseGranted([{ agent_id: A, handback: v }])[0], false, `non-boolean ${JSON.stringify(v)} ignored`);
+  const json = (body) => ({ ok: true, status: 200, headers: { get: () => "application/json" }, json: async () => body });
+  const r = await whoamiByKey({ api: "https://x", tenant: "t", key: privateKey, fetchImpl: async () => json({ ok: true, agent_id: "host1", tenant: "t", granted: [{ agent_id: A, handback: false }, { agent_id: "other", handback: "no" }] }) });
+  assert.deepEqual(r.granted.map((g) => g.handback), [false, undefined]);
+});
+
+test("ON + whoami: `handback: false` for the flight's agent skips quietly (no request, no alert); true or omitted hands back", async () => {
+  const grant = (v) => [200, { ok: true, agent_id: "host1", tenant: "t", granted: [{ agent_id: "agent-helper", ...(v === undefined ? {} : { handback: v }) }, { agent_id: "someone-else", handback: false }] }];
+  for (const [label, whoami, expectHandback] of [
+    ["false", () => grant(false), false],
+    ["true", () => grant(true), true],
+    ["omitted", () => grant(undefined), true],
+    ["non-boolean", () => grant("false"), true],
+    ["older mupot (404)", () => [404, { error: "not_found" }], true],
+    ["whoami for another host", () => [200, { ok: true, agent_id: "host2", tenant: "t", granted: [{ agent_id: "agent-helper", handback: false }] }], true],
+  ]) {
+    const w = running();
+    const alerts = [];
+    const h = harness({ workers: w, handback: true, server: { whoami }, alerter: { alert: (k, t) => alerts.push([k, t]), clear() {} } });
+    await h.tick();
+    settle(w);
+    await h.tick();
+    await h.tick(600_000);
+    assert.equal(h.s.whoamiCalls.length >= 1, true, label);
+    assert.equal(h.s.calls.some((c) => c.op === "handback"), expectHandback, label);
+    assert.ok(h.s.calls.some((c) => c.op === "land"), `${label}: the land is sent as before`);
+    assert.deepEqual(alerts, [], `${label}: no alert`);
+    if (!expectHandback) {
+      assert.equal(h.mem().ctx_1.handback.state, "fallback");
+      assert.equal(h.mem().ctx_1.handback.reason, "handback_off_for_agent");
+      assert.equal(h.reportReads(), 0, "not even the report is read");
+      assert.equal(h.logs.filter((l) => /handback .*not done/.test(l)).length, 1, "one log line");
+    } else assert.equal(h.mem().ctx_1.handback.state, "done", label);
+  }
+  // OFF: no whoami is asked at all.
+  const w = running();
+  const off = harness({ workers: w, server: { whoami: () => grant(true) } });
+  await off.tick();
+  settle(w);
+  await off.tick();
+  assert.equal(off.s.whoamiCalls.length, 0);
+});
+
+test("ON + whoami: one whoami answer is reused for HANDBACK_WHOAMI_TTL_MS; a flip to false stops a pending retry", async () => {
+  let flag = true;
+  let n = 0;
+  const w = running();
+  const h = harness({ workers: w, handback: true, server: {
+    whoami: () => [200, { ok: true, agent_id: "host1", tenant: "t", granted: [{ agent_id: "agent-helper", handback: flag }] }],
+    handback: () => (n++, [503, { error: "handback_pr_unverified" }]),
+  } });
+  await h.tick();
+  settle(w);
+  await h.tick();
+  assert.equal(n, 1);
+  assert.equal(h.s.whoamiCalls.length, 1);
+  await h.tick(30_000); // retry due, whoami still cached
+  assert.equal(n, 2);
+  assert.equal(h.s.whoamiCalls.length, 1);
+  flag = false;
+  await h.tick(HANDBACK_WHOAMI_TTL_MS + 1_000); // cache expired: asked again, now false
+  assert.equal(h.s.whoamiCalls.length, 2);
+  assert.equal(n, 2, "no further handback request");
+  assert.equal(h.mem().ctx_1.handback.state, "fallback");
+  assert.equal(h.mem().ctx_1.handback.reason, "handback_off_for_agent");
+  assert.equal(h.mem().ctx_1.handback.tasks[T1].state, "fallback");
+  assert.equal("result" in h.mem().ctx_1.handback, false);
+});
+
+test("ON + whoami: a whoami that never answers is cut off by the handback timeout; the handback and land go on", async () => {
+  const w = running();
+  const s = fakeServer();
+  const orig = s.fetchImpl;
+  let signalled = false;
+  s.fetchImpl = (url, init) => {
+    if (!url.endsWith("/api/fleet/events/whoami")) return orig(url, init);
+    signalled = init.signal instanceof AbortSignal;
+    return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(init.signal.reason)));
+  };
+  let mem = {};
+  const r = makeFlightReporter({
+    orca: { listWorkers: async () => ({ workers: w.list }), workerTaskText: async () => TXT(), workerReport: async () => REPORT },
+    api: "https://x", tenant: "t", hostAgentId: "host1", key: privateKey, agentId: "agent-helper",
+    store: { load: () => mem, save: (v) => (mem = structuredClone(v)) }, fetchImpl: s.fetchImpl, minGapMs: 0, handback: true, handbackTimeoutMs: 20,
+  });
+  await r.tick();
+  settle(w);
+  await r.tick();
+  assert.equal(signalled, true);
+  assert.deepEqual(s.calls.map((c) => c.op), ["start", "handback", "land"]);
+});
+
+test("client: handbackRetryable binds each transient code to its documented status", () => {
+  assert.equal(handbackRetryable(409, "replay"), true);
+  assert.equal(handbackRetryable(503, "handback_pr_unverified"), true);
+  assert.equal(handbackRetryable(503, "grant_check_unavailable"), true);
+  assert.equal(handbackRetryable(500, "anything"), true);
+  for (const [st, code] of [[404, "replay"], [409, "handback_pr_unverified"], [404, "grant_check_unavailable"], [400, "replay"], [409, "handback_already_used"], [429, "replay"], [600, "replay"]]) {
+    assert.equal(handbackRetryable(st, code), false, `${st} ${code}`);
+  }
+});
+
+test("service: `handback: true` in fleets.json reaches the reporter; without it nothing is handed back", async (t) => {
   const { createSeatlink } = await import("../lib/service.mjs");
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hb-"));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const keyFile = path.join(dir, "host.key");
   fs.writeFileSync(keyFile, JSON.stringify(privateKey.export({ format: "jwk" })), { mode: 0o600 });
   for (const on of [true, false]) {

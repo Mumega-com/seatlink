@@ -30,6 +30,15 @@ newer seatlink is refused with a plain message instead of being misread.
   through a new signed request (`POST /api/fleet/flights/handback`). Transient answers retry a bounded
   number of times with the same payload; any refusal falls back to today's hand-in, logged once and never
   alerted. Without the key nothing changes. REFERENCE.md "Task handback" has the details.
+- **Task handback, hardened before anyone turns it on (still off by default).** The frozen payload is written
+  to `flights.json` before the first request, so a crash right after mupot accepted one replays identical bytes;
+  only the report of the very dispatch being settled is used (a later dispatch of the same Orca task never
+  lends its PR); at most 5 requests (5 s timeout each) run before a flight's land, the rest after it; `replay`
+  is transient only as a `409` and the unavailable codes only as a `5xx`, so every `404` and other `4xx` is
+  final; a PR URL must stand on its own (not inside another URL, not a `.`/`..` repo); the result text is
+  dropped from `flights.json` once the handback settles. mupot's `whoami` may now say `handback: false` per
+  granted agent: seatlink then sends nothing for that agent's flights (no alert); `true` or no answer leaves it
+  to the server as before.
 - **Status files have a stability policy.** `receipts.jsonl` and `service-status.json` are now documented
   for other local tools to read: new keys may appear in any release, and any removal, rename or change of
   meaning is called out here in its own **Breaking** line. REFERENCE.md "Local status files" says exactly
