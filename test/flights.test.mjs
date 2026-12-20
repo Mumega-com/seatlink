@@ -698,4 +698,43 @@ test("legacy_markers start persists host_agent_id for cutover safety", async () 
   await r.tick();
   assert.equal(mem.ctx_hid.flight_id, "f-1");
   assert.equal(mem.ctx_hid.host_agent_id, "host-persist-1");
+  assert.equal(mem.ctx_hid.agent_id, "agent-helper");
+});
+
+test("client: 409 flight_not_live exposes flight_status and marks alreadyLanded only for non-cancelled landed", async () => {
+  const land = (body) => callFlightEndpoint({
+    api: "https://x",
+    tenant: "t",
+    hostAgentId: "h",
+    key: privateKey,
+    op: "land",
+    clientRequestId: "ctx_nl:land",
+    body: { flight_id: "f-1", outcome: "succeeded" },
+    fetchImpl: async () => ({ ok: false, status: 409, text: async () => JSON.stringify(body) }),
+  });
+  assert.deepEqual(await land({ error: "flight_not_live", flight_status: "landed" }), {
+    ok: false,
+    reason: "flight_not_live",
+    retry: false,
+    flight_status: "landed",
+    alreadyLanded: true,
+  });
+  assert.deepEqual(await land({ error: "flight_not_live", flight_status: "failed" }), {
+    ok: false,
+    reason: "flight_not_live",
+    retry: false,
+    flight_status: "failed",
+  });
+  assert.deepEqual(await land({ error: "flight_not_live", flight_status: "landed", flight_cancelled: true }), {
+    ok: false,
+    reason: "flight_not_live",
+    retry: false,
+    flight_status: "landed",
+    flight_cancelled: true,
+  });
+  assert.deepEqual(await land({ error: "flight_not_live" }), {
+    ok: false,
+    reason: "flight_not_live",
+    retry: false,
+  });
 });
