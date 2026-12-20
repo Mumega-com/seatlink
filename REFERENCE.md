@@ -569,26 +569,49 @@ nothing changes: no report is read and no extra request is sent.
 
 - **When.** A worker of a flight that this host started settles `succeeded`. A failed, stopped or cancelled
   worker never hands back, and a flight seatlink did not start is never touched.
-- **What it sends.** Seatlink reads the worker's own final report from Orca (the dispatch task's result: its
-  subject and body). The report must contain **exactly one** GitHub pull request URL
-  (`https://github.com/<owner>/<repo>/pull/<n>`); none, or two different ones, means no handback. For each
+- **Only that dispatch's report.** Seatlink reads the worker's own final report from Orca (the dispatch task's
+  result: its subject and body), and only when it provably came from the dispatch being settled: Orca's
+  `worker-show` for that dispatch names its agent terminal, and the report's `reportedBy` / `completedBy` is that
+  same terminal, with neither the task row (`dispatch_id`) nor the report naming another dispatch. One Orca task
+  dispatched again (a retry, a follow-up) holds the later dispatch's report, which is never used for an earlier
+  dispatch. Without that proof there is no handback (`no_report`).
+- **What it sends.** The report must contain **exactly one** GitHub pull request URL
+  (`https://github.com/<owner>/<repo>/pull/<n>`); none, or two different ones, means no handback. The URL must
+  stand on its own: at the start of the text or after whitespace or an opening bracket, quote or markdown mark
+  (never after a letter, digit, `:`, `=`, `/` or any other URL character, so a GitHub URL inside another URL
+  never counts), with a repo that is not `.`, `..` or `.git`, and nothing but a path, `#`, punctuation or the
+  end after the number. A link to a PR's sub-page (`/files`, `#discussion_...`) counts as that PR. For each
   of the flight's tasks it signs one `POST /api/fleet/flights/handback` (op `handback`, the same host key and
   envelope as start and land) with payload `{ flight_id, task_id, pr_url, result }`, where `result` is the
   report text (control characters removed, capped well under the server's 12 KiB payload limit). The
   `client_request_id` is `handback:` + the SHA-256 hex of the flight's own `client_request_id` (its dispatch
   id): always 73 characters.
-- **Same bytes on every retry.** The PR URL and result are frozen in `flights.json` on the first attempt, so a
-  retry signs the identical payload under a fresh nonce. The server answers a replay of an accepted handback
-  with `200` and `idempotent_replay: true`.
-- **Retries are bounded.** `409 replay`, any `5xx` (including `503 handback_pr_unverified` and
-  `503 grant_check_unavailable`), a timeout or a network error is retried 30s doubling to 10min, at most 6
-  attempts per task, also after the worker has left `worker-list`. An unreadable Orca report is retried the
-  same way.
+- **Same bytes on every retry, also after a crash.** The PR URL and result are frozen and written to
+  `flights.json` before the first handback request is sent, so every retry, including one after seatlink was
+  stopped or crashed right after mupot accepted a request, signs the identical payload under a fresh nonce
+  (the report is not read again). The server answers a replay of an accepted handback with `200` and
+  `idempotent_replay: true`. A frozen handback left pending by a restart is replayed before the land.
+- **Retries are bounded, and transient only under the documented status.** `409 replay`, any `5xx` (including
+  `503 handback_pr_unverified` and `503 grant_check_unavailable`), a timeout or a network error is retried 30s
+  doubling to 10min, at most 6 attempts per task, also after the worker has left `worker-list`. A transient code
+  name under any other status (for example `404 replay` or `400 grant_check_unavailable`) is final. An
+  unreadable Orca report is retried the same way.
+- **mupot may turn it off per agent.** The signed `whoami` answer (`POST /api/fleet/events/whoami`) may carry an
+  optional boolean `handback` on each `granted[]` entry. When it says `handback: false` for the flight's agent,
+  seatlink sends no handback request (and reads no report) for that flight: one log line
+  (`handback_off_for_agent`), no alert, today's hand-in. `handback: true`, no `handback` key (an older mupot),
+  a value that is not a boolean, or a `whoami` that cannot be read leaves the decision to the server as before.
+  Seatlink asks `whoami` at most once a minute per host for this, and only while a handback is due.
 - **Everything else falls back, quietly.** Any `404` (`not_available` when the server has handback off, or a
   server without the route), `403 handback_not_enabled`, `409 handback_already_used`,
   `409 task_not_in_progress` and every other `4xx`, an exhausted retry budget, a missing or ambiguous PR URL,
   a missing report or unknown task ids: seatlink writes one log line (`handback ... not done (<reason>); the
   task is handed in by hand as before`) and stops. No alert is raised and nothing is resent. The task stays
   with its assignee to hand in as today.
-- **Never in the way of the land.** The handback is tried just before the land and never delays, changes or
-  blocks it. The land is sent exactly as without handback (and stays pending until the task's gate decides).
+- **Bounded ahead of the land.** The handback is tried just before the land and never changes or blocks it.
+  Its delay is capped: one pass sends at most 5 handback requests for a flight, one task after another, each with
+  a 5 second timeout, so the land waits at most about 25 seconds (plus one `whoami` check, cached for a minute).
+  A flight with more tasks sends the rest on later passes, after the land. The land is sent exactly as without
+  handback (and stays pending until the task's gate decides).
+- **Small state.** Once every task of a flight is settled (handed back, or fallen back), the frozen result text
+  is removed from `flights.json`; the outcome per task and the PR URL stay.
