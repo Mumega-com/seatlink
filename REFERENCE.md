@@ -339,6 +339,33 @@ delegates authorization to Mupot; `channel=open` means an accepted subscription.
 Neither proves the harness's OAuth identity, mail consumption or task completion.
 `notified` records Orca acceptance; `turn_started` is recorded separately.
 
+### Local status files: what stays stable
+
+Two files in the state folder are meant to be read by other local tools (a dashboard, a monitor, a
+shell one-liner), not only by seatlink itself:
+
+- `receipts.jsonl`: one JSON object per line, appended, never rewritten. Each line carries `kind`
+  (`hinted`, `notified` or `observed`), `at` (an ISO-8601 UTC time), `via` and the fields of that
+  receipt. A reader must ignore keys it does not know and skip a line it cannot parse (a crash can
+  leave a partial last line).
+- `service-status.json`: one JSON object, replaced whole (written to a temporary file, then renamed).
+  It carries `version`, `role`, `pid`, `started_at`, `at` and `seats[]`; each seat carries `seat`,
+  `fleet`, `agent_id` and the state words the status command shows. A reader must ignore keys it does
+  not know and treat a snapshot whose `at` is more than a few minutes old as saying nothing about the
+  running service.
+
+The policy for both files:
+
+- **Adding** a key, a seat field or a receipt `kind` is not a breaking change. It may land in any
+  release and is listed in CHANGELOG.md.
+- **Removing or renaming** a key, changing a value's type or meaning, or changing how a file is
+  written (appended vs replaced, one object per line) is a breaking change. It is called out
+  explicitly in CHANGELOG.md, under the release that makes it, in its own **Breaking** line saying
+  what changed and what a reader has to do.
+- Neither file ever holds a secret (no token, key, ticket or mail body), and neither is sent anywhere.
+- Every other file in the state folder (`flights.json`, `cursors.json`, `registry.json`, the log) is
+  seatlink's own working state: its shape may change in any release without notice. Do not build on it.
+
 ## Reliability: retries, lost-pane alerts
 
 - **Legacy SSE streams never stop on a refusal.** HTTP 401/403, 5xx and network errors are retried
@@ -533,3 +560,35 @@ Set top-level or fleet-level `"flight_source": "orca"` (default `"legacy_markers
   - Layer 2 raises `alerter.alert(...)` (`ALERT` in `seatlink.log`, and `operator_notify_script` when `MUPOT_SEATLINK_ALERT_NOTIFY=1`).
   - Deduplication is persisted per `(dispatchId, reason)` in `flights.json` (`alerts[reason]` with `botSentAt`, `botMessageId`, `escalatedAt`) so restarts never re-spam; every side effect remains behind the serve-lock `fence()`.
   - Trigger reasons and knobs: `missing_item_link` and `missing_mupot_task` (live worker past `flight_missing_grace_ms`, default `60000`, min `30000`, >= 2 ticks; Layer 2 escalates after `flight_alert_escalate_ms`, default `600000`, `0` = immediate; self-heals when the link appears), `settled_without_flight` (immediate on terminal worker with no flight), `flight_held` (`live: false`), `flight_start_refused` / `flight_land_refused` (permanent refusals), `flight_start_retry_exhausted` (transient start failures past `flight_retry_alert_ms`, default `300000`, min `60000`), `ownership_conflict`, `duplicate_bot_mapping`, and `orca_records_unreadable` (consecutive Orca read failures past `flight_orca_read_alert_ms`, default `300000`, min `60000`, cleared on recovery).
+
+### Task handback on a worker's pull request (`handback`, off by default)
+
+With `"handback": true` at the top level of `fleets.json` (the exact boolean `true`; anything else, or no key,
+keeps it off), seatlink can hand a flight's tasks back for review when the worker finishes. Without the key
+nothing changes: no report is read and no extra request is sent.
+
+- **When.** A worker of a flight that this host started settles `succeeded`. A failed, stopped or cancelled
+  worker never hands back, and a flight seatlink did not start is never touched.
+- **What it sends.** Seatlink reads the worker's own final report from Orca (the dispatch task's result: its
+  subject and body). The report must contain **exactly one** GitHub pull request URL
+  (`https://github.com/<owner>/<repo>/pull/<n>`); none, or two different ones, means no handback. For each
+  of the flight's tasks it signs one `POST /api/fleet/flights/handback` (op `handback`, the same host key and
+  envelope as start and land) with payload `{ flight_id, task_id, pr_url, result }`, where `result` is the
+  report text (control characters removed, capped well under the server's 12 KiB payload limit). The
+  `client_request_id` is `handback:` + the SHA-256 hex of the flight's own `client_request_id` (its dispatch
+  id): always 73 characters.
+- **Same bytes on every retry.** The PR URL and result are frozen in `flights.json` on the first attempt, so a
+  retry signs the identical payload under a fresh nonce. The server answers a replay of an accepted handback
+  with `200` and `idempotent_replay: true`.
+- **Retries are bounded.** `409 replay`, any `5xx` (including `503 handback_pr_unverified` and
+  `503 grant_check_unavailable`), a timeout or a network error is retried 30s doubling to 10min, at most 6
+  attempts per task, also after the worker has left `worker-list`. An unreadable Orca report is retried the
+  same way.
+- **Everything else falls back, quietly.** Any `404` (`not_available` when the server has handback off, or a
+  server without the route), `403 handback_not_enabled`, `409 handback_already_used`,
+  `409 task_not_in_progress` and every other `4xx`, an exhausted retry budget, a missing or ambiguous PR URL,
+  a missing report or unknown task ids: seatlink writes one log line (`handback ... not done (<reason>); the
+  task is handed in by hand as before`) and stops. No alert is raised and nothing is resent. The task stays
+  with its assignee to hand in as today.
+- **Never in the way of the land.** The handback is tried just before the land and never delays, changes or
+  blocks it. The land is sent exactly as without handback (and stays pending until the task's gate decides).
