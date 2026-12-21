@@ -6,6 +6,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawn } from "node:child_process";
 import { main as cliMain } from "../lib/setup/cli.mjs";
 import { makeTestIo } from "../lib/setup/io.mjs";
 import { createHostKey, publicKeyX } from "../lib/setup/hostkey.mjs";
@@ -1053,4 +1054,228 @@ test("connect --plugin with > 16 unapproved bots tells the user to rerun Connect
   assert.equal(code, 0, io.text());
   assert.match(io.text(), /Run `seatlink connect --plugin` again to approve the rest/);
   assert.doesNotMatch(io.text(), /will be discovered automatically/, "plugin mode must not promise automatic headless discovery");
+});
+
+// ── 9. Pre-release polish regressions: side-effect-free MIN_NODE_MAJOR, snapshot switch, non-string pot ──
+
+test("importing lib/setup/connect.mjs never executes node-guard process.exit on unsupported runtimes", async () => {
+  const connectUrl = new URL("../lib/setup/connect.mjs", import.meta.url).href;
+  const nodeVersionUrl = new URL("../lib/node-version.mjs", import.meta.url).href;
+  const script = `
+    const { MIN_NODE_MAJOR } = await import(${JSON.stringify(nodeVersionUrl)});
+    const { preparePairing } = await import(${JSON.stringify(connectUrl)});
+    const res = await preparePairing(
+      { url: "https://pot.example", tenant: "example-tenant" },
+      { nodeVersion: "v20.11.0", hostName: "example-host", env: {}, home: "/tmp", siblingConfig: "/nonexistent/fleets.json" },
+    );
+    console.log(JSON.stringify({ imported: true, minNodeMajor: MIN_NODE_MAJOR, ok: res.ok, code: res.code }));
+  `;
+  const result = await new Promise((resolve) => {
+    const child = spawn(
+      process.execPath,
+      ["--import", "data:text/javascript,delete globalThis.WebSocket", "--input-type=module", "-e", script],
+      { stdio: ["ignore", "pipe", "pipe"] },
+    );
+    let stdout = "";
+    let stderr = "";
+    child.stdout.on("data", (d) => (stdout += d));
+    child.stderr.on("data", (d) => (stderr += d));
+    const timer = setTimeout(() => child.kill("SIGKILL"), 8_000);
+    child.on("exit", (code, signal) => {
+      clearTimeout(timer);
+      resolve({ code, signal, stdout, stderr });
+    });
+  });
+
+  assert.equal(result.signal, null);
+  assert.equal(result.code, 0, `unexpected exit ${result.code}: stderr=${result.stderr}`);
+  assert.doesNotMatch(result.stderr, /launchd does not restart it/, "node-guard side effect must not fire");
+  const parsed = JSON.parse(result.stdout.trim());
+  assert.deepEqual(parsed, { imported: true, minNodeMajor: 22, ok: false, code: "node_too_old" });
+});
+
+test("connect allows deliberate --url/--tenant switch when on-disk config stayed unchanged, while genuine concurrent repoint still fails closed", async () => {
+  const OLD_API = "https://old-pot.example";
+  const OLD_TENANT = "old-tenant";
+  const NEW_API = "https://new-pot.example";
+  const NEW_TENANT = "new-tenant";
+  const THIRD_API = "https://third-pot.example";
+  const THIRD_TENANT = "third-tenant";
+
+  const seedOldManagedConfig = (home) => {
+    fs.mkdirSync(path.dirname(keyFile(home)), { recursive: true });
+    createHostKey(keyFile(home));
+    const cfg = {
+      config_version: 1,
+      serve: "headless",
+      serve_lock: true,
+      mupot_api_url: OLD_API,
+      mupot_tenant: OLD_TENANT,
+      fleets: [{
+        name: "seatlink-example-host",
+        managed_by: MANAGED_BY,
+        host: "example-host",
+        mode: "live",
+        transport: "channel",
+        auth_mode: "oauth-harness",
+        host_agent_id: HOST_ID,
+        host_key_file: keyFile(home),
+        seats: [],
+      }],
+    };
+    fs.writeFileSync(cfgFile(home), JSON.stringify(cfg, null, 2), { mode: 0o600 });
+  };
+
+  // Case A: deliberate --url/--tenant switch succeeds when on-disk config did not change during approval wait
+  {
+    const home = tmp();
+    seedOldManagedConfig(home);
+    const srv = approvalServer({ tenant: NEW_TENANT, publicOrigin: NEW_API, allowAddBots: true });
+    const { fetchImpl } = makeServerFetch(srv);
+    const run = fakeRun({
+      bots: DEFAULT_BOTS,
+      extra: { _unitFile: path.join(home, ".config/systemd/user/mupot-seatlink.service") },
+    });
+    let polls = 0;
+    const io = makeTestIo();
+    const code = await cliMain(["connect", "--url", NEW_API, "--tenant", NEW_TENANT, "--no-open"], {
+      io,
+      ...makeDeps(home, {
+        run,
+        fetchImpl,
+        sleep: async () => {
+          polls++;
+          if (polls === 1) {
+            const x = publicKeyX(keyFile(home));
+            srv.register(x, HOST_ID);
+            srv.whoami.grant(HOST_ID, {
+              agent_id: AGENT_ALPHA,
+              slug: "alpha",
+              name: "Alpha",
+              runtime: "claude",
+              orca_bot_id: "bot-alpha",
+              handback: false,
+            });
+          }
+        },
+      }),
+    });
+
+    assert.equal(code, 0, io.text());
+    const saved = JSON.parse(fs.readFileSync(cfgFile(home), "utf8"));
+    assert.equal(saved.mupot_api_url, NEW_API);
+    assert.equal(saved.mupot_tenant, NEW_TENANT);
+    assert.deepEqual(saved.fleets[0].seats.map((s) => [s.bot_id, s.mupot_agent_id]), [["bot-alpha", AGENT_ALPHA]]);
+  }
+
+  // Case B: genuine concurrent repoint to a third pot during approval wait still fails closed
+  {
+    const home = tmp();
+    seedOldManagedConfig(home);
+    const srv = approvalServer({ tenant: NEW_TENANT, publicOrigin: NEW_API, allowAddBots: true });
+    const { fetchImpl } = makeServerFetch(srv);
+    const repointed = JSON.stringify({
+      config_version: 1,
+      serve: "headless",
+      serve_lock: true,
+      mupot_api_url: THIRD_API,
+      mupot_tenant: THIRD_TENANT,
+      fleets: [],
+    });
+    let polls = 0;
+    const io = makeTestIo();
+    const code = await cliMain(["connect", "--url", NEW_API, "--tenant", NEW_TENANT, "--no-open"], {
+      io,
+      ...makeDeps(home, {
+        fetchImpl,
+        sleep: async () => {
+          polls++;
+          if (polls === 1) {
+            const x = publicKeyX(keyFile(home));
+            srv.register(x, HOST_ID);
+            srv.whoami.grant(HOST_ID, {
+              agent_id: AGENT_ALPHA,
+              slug: "alpha",
+              name: "Alpha",
+              runtime: "claude",
+              orca_bot_id: "bot-alpha",
+              handback: false,
+            });
+            fs.writeFileSync(cfgFile(home), repointed, { mode: 0o600 });
+          }
+        },
+      }),
+    });
+
+    assert.equal(code, 1);
+    assert.match(io.text(), /changed to https:\/\/third-pot\.example/);
+    assert.equal(fs.readFileSync(cfgFile(home), "utf8"), repointed, "concurrently repointed config must not be overwritten");
+  }
+});
+
+test("connect and preparePairing fail closed cleanly on non-string mupot_api_url and mupot_tenant", async () => {
+  // Case A: pre-existing config has non-string mupot_api_url while --url is passed (guards preparePairing :349)
+  {
+    const home = tmp();
+    fs.mkdirSync(path.dirname(cfgFile(home)), { recursive: true });
+    fs.writeFileSync(
+      cfgFile(home),
+      JSON.stringify({
+        config_version: 1,
+        mupot_api_url: 12345,
+        mupot_tenant: TENANT,
+        fleets: [{ name: "manual-fleet", host: "other-host", seats: [] }],
+      }),
+      { mode: 0o600 },
+    );
+    const res = await preparePairing(
+      { url: API, tenant: TENANT },
+      makeDeps(home, { fetchImpl: async () => { throw new Error("must not call network"); } }),
+    );
+    assert.equal(res.ok, false);
+    assert.equal(res.code, "config_unreadable");
+    assert.match(res.what, /mupot_api_url must be a string/);
+  }
+
+  // Case B: freshOld.mupot_api_url becomes non-string during approval wait (guards connect :682)
+  for (const badVal of [12345, { url: API }, ["https://pot.example"], true, null]) {
+    const home = tmp();
+    const srv = approvalServer({ tenant: TENANT, publicOrigin: API, allowAddBots: true });
+    const { fetchImpl } = makeServerFetch(srv);
+    const malformed = JSON.stringify({
+      config_version: 1,
+      serve: "headless",
+      serve_lock: true,
+      mupot_api_url: badVal,
+      mupot_tenant: TENANT,
+      fleets: [],
+    });
+    let polls = 0;
+    const io = makeTestIo();
+    const code = await cliMain(["connect", "--url", API, "--tenant", TENANT, "--no-open"], {
+      io,
+      ...makeDeps(home, {
+        fetchImpl,
+        sleep: async () => {
+          polls++;
+          if (polls === 1) {
+            const x = publicKeyX(keyFile(home));
+            srv.register(x, HOST_ID);
+            srv.whoami.grant(HOST_ID, {
+              agent_id: AGENT_ALPHA,
+              slug: "alpha",
+              name: "Alpha",
+              runtime: "claude",
+              orca_bot_id: "bot-alpha",
+            });
+            fs.mkdirSync(path.dirname(cfgFile(home)), { recursive: true });
+            fs.writeFileSync(cfgFile(home), malformed, { mode: 0o600 });
+          }
+        },
+      }),
+    });
+    assert.equal(code, 1, `expected fail-closed exit 1 for bad mupot_api_url=${JSON.stringify(badVal)}`);
+    assert.match(io.text(), /mupot_api_url must be a string/);
+    assert.equal(fs.readFileSync(cfgFile(home), "utf8"), malformed, "malformed config must not be overwritten");
+  }
 });
