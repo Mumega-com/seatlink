@@ -20,12 +20,17 @@
 // activation they belong to.
 
 import crypto from "node:crypto";
+import os from "node:os";
+import path from "node:path";
 import { createSeatlink } from "./lib/service.mjs";
-import { listBots } from "./lib/setup/init.mjs";
+import { buildConfig, listBots, slug } from "./lib/setup/init.mjs";
+import { checkPluginModeBlockers, handbackGuidance, openVerifiedUrl, preparePairing, resolveManagedFleetSeats } from "./lib/setup/connect.mjs";
 import { runCommand } from "./lib/setup/version.mjs";
 import { makeOrca, resolveOrcaCli } from "./lib/orca.mjs";
-import { LOG_FILE, appendLine, loadConfig } from "./lib/state.mjs";
-import { makeServeLock, guardServe, serveMode, serveLockEnabled } from "./lib/serve-lock.mjs";
+import { SIBLING_CONFIG, writeConfigFile } from "./lib/config-file.mjs";
+import { handbackEnabled } from "./lib/host-identity.mjs";
+import { LOG_FILE, STATE_DIR, appendLine, loadConfig, thisHost } from "./lib/state.mjs";
+import { inspectServeLock, makeServeLock, guardServe, serveMode, serveLockEnabled } from "./lib/serve-lock.mjs";
 
 // The Orca bots on this computer, for the approval request (the real names, never seat labels).
 const orcaBots = () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() });
@@ -36,7 +41,7 @@ const REALM = (globalThis[Symbol.for("mupot-seatlink.activation")] ??= { current
 let mine = null;
 
 function makeActivation(log) {
-  const act = { id: crypto.randomUUID(), service: null, guard: null, idleReason: "starting", retiring: null, chained: null, lostDrain: null };
+  const act = { id: crypto.randomUUID(), service: null, guard: null, idleReason: "starting", retiring: null, chained: null, lostDrain: null, reloadDrain: null };
   act.retire = () => {
     if (act.retiring) return act.retiring;
     const early = act.service;
@@ -47,11 +52,12 @@ function makeActivation(log) {
       // the activations ahead of it (start() then sees `retiring` and does not start). Otherwise a
       // successor could try the lock while a predecessor still holds it, and refuse for good.
       await act.chained?.catch(() => {});
+      await act.reloadDrain?.catch(() => {});
       const s = early ?? act.service;
       act.service = null;
       // Stop seats (no new sends) and drain in-flight ones, still holding the lock. That includes a
-      // drain the loss handler started: a lock check that failed transiently does not end the sends.
-      await Promise.allSettled([s?.stop(), act.lostDrain]);
+      // drain the loss handler or an in-flight reloadInPlace started.
+      await Promise.allSettled([s?.stop(), act.lostDrain, act.reloadDrain]);
       act.guard?.stop(); // then release the lock
       act.guard = null;
       if (REALM.current === act) REALM.current = null;
@@ -62,7 +68,7 @@ function makeActivation(log) {
   return act;
 }
 
-function start(act, config, log) {
+function start(act, config, log, overrides = null) {
   if (act.retiring) return; // retired before it could start
   if (serveMode(config) === "launchd") {
     act.idleReason = config.serve === "headless"
@@ -71,10 +77,16 @@ function start(act, config, log) {
     log(`${act.idleReason}; this plugin never serves`);
     return;
   }
+  const extraOpts = {
+    ...(overrides?.fetchImpl ? { fetchImpl: overrides.fetchImpl } : {}),
+    ...(overrides?.WebSocketImpl ? { WebSocketImpl: overrides.WebSocketImpl } : {}),
+    ...(overrides?.hostName ? { host: overrides.hostName } : {}),
+    ...(overrides?.listBots ? { listBots: overrides.listBots } : {}),
+  };
   if (!serveLockEnabled(config)) {
     // Default (no "serve_lock": true): serve exactly as 0.1.12, with no lock file and no mutex.
     try {
-      act.service = createSeatlink({ config, orca: makeOrca(), log, listBots: orcaBots });
+      act.service = createSeatlink({ config, orca: overrides?.orca ?? makeOrca(), log, listBots: orcaBots, ...extraOpts });
     } catch (e) {
       act.idleReason = `start failed (${e.message})`;
       log(`start failed: ${e.message}`);
@@ -84,14 +96,18 @@ function start(act, config, log) {
     act.service.start().catch((e) => log(`start failed: ${e.message}`));
     return;
   }
-  const lock = makeServeLock({ role: "orca-plugin", log });
+  const lock = makeServeLock({
+    role: "orca-plugin",
+    log,
+    ...(overrides?.stateDir ? { file: path.join(overrides.stateDir, "serve.lock") } : {}),
+  });
   let startFailed = false;
   act.guard = guardServe({
     lock,
     log,
     onServe: () => {
       try {
-        act.service = createSeatlink({ config, orca: makeOrca(), log, listBots: orcaBots, fence: () => lock.verify() });
+        act.service = createSeatlink({ config, orca: overrides?.orca ?? makeOrca(), log, listBots: orcaBots, fence: () => lock.verify(), ...extraOpts });
       } catch (e) {
         // Never sit on the lock without serving.
         act.idleReason = `start failed (${e.message})`;
@@ -124,7 +140,7 @@ function start(act, config, log) {
   }
 }
 
-export default async function activate(ctx) {
+export default async function activate(ctx, overrides = null) {
   const log = (msg) => {
     const line = `[${new Date().toISOString()}] ${msg}`;
     ctx.log(line);
@@ -139,6 +155,16 @@ export default async function activate(ctx) {
   REALM.current = act;
   mine = act;
 
+  let config = null;
+  try {
+    config = loadConfig();
+  } catch (e) {
+    // Still retire the earlier activation below: this one is now current, so leaving the old one
+    // serving would orphan it (no later activation or deactivate() would ever stop it).
+    act.idleReason = `config unreadable (${e.message})`;
+    log(`start failed: ${e.message}`);
+  }
+
   ctx.events.on("agent.status.changed", (payload) => act.service?.onAgentStatus(payload));
   ctx.commands.register("status", async () => {
     if (!act.service) {
@@ -151,15 +177,189 @@ export default async function activate(ctx) {
     return rows;
   });
 
-  let config = null;
-  try {
-    config = loadConfig();
-  } catch (e) {
-    // Still retire the earlier activation below: this one is now current, so leaving the old one
-    // serving would orphan it (no later activation or deactivate() would ever stop it).
-    act.idleReason = `config unreadable (${e.message})`;
-    log(`start failed: ${e.message}`);
-  }
+  // Safely reload/start this activation's in-process service after persisting plugin config.
+  const reloadInPlace = (nextConfig) => {
+    const prevTail = REALM.tail ?? Promise.resolve();
+    const prevReload = act.reloadDrain;
+    const job = prevTail
+      .catch(() => {})
+      .then(async () => {
+        if (act.retiring || REALM.current !== act) {
+          return { started: false, reason: act.idleReason ?? "deactivated" };
+        }
+        const existing = act.service;
+        act.service = null;
+        await Promise.allSettled([existing?.stop(), act.lostDrain]);
+        if (act.retiring || REALM.current !== act) {
+          return { started: false, reason: act.idleReason ?? "deactivated" };
+        }
+        act.guard?.stop();
+        act.guard = null;
+        start(act, nextConfig, log, overrides);
+        return { started: Boolean(act.service), reason: act.idleReason };
+      });
+    act.reloadDrain = Promise.allSettled([prevReload, job]);
+    REALM.tail = job.catch(() => {});
+    return job;
+  };
+
+  ctx.commands.register("connect", async (opts = {}) => {
+    const notify = (body) => ctx.host.call("notifications.show", { title: "Mupot Seatlink", body: String(body).slice(0, 1000) }).catch(() => {});
+    const safeOpts = opts && typeof opts === "object" ? opts : {};
+    const urlOpt = typeof safeOpts.url === "string" ? safeOpts.url : (safeOpts.url === undefined ? undefined : "");
+    const tenantOpt = typeof safeOpts.tenant === "string" ? safeOpts.tenant : (safeOpts.tenant === undefined ? undefined : "");
+    const env = overrides?.env ?? process.env;
+    const stateDir = overrides?.stateDir ?? STATE_DIR;
+    const checkLock = overrides?.inspectServeLock ?? inspectServeLock;
+    // Honor single-server serve.lock invariant before network calls when not in headless-standby mode.
+    if (!config || serveMode(config) !== "launchd") {
+      const lockState = checkLock({ file: path.join(stateDir, "serve.lock") });
+      if (lockState.held && lockState.holder?.role !== "orca-plugin") {
+        const body = `Another seatlink server (${lockState.holder?.role ?? "headless"} pid ${lockState.holder?.pid ?? "?"}) holds serve.lock. Keep only one server (disable the plugin or run \`seatlink service uninstall\`).`;
+        await notify(body);
+        return { ok: false, reason: "serve_lock_held", what: body };
+      }
+    }
+
+    const pairDeps = {
+      run: overrides?.run ?? runCommand,
+      orcaCli: overrides?.orcaCli ?? resolveOrcaCli(),
+      platform: overrides?.platform ?? process.platform,
+      home: overrides?.home ?? os.homedir(),
+      env,
+      uid: overrides?.uid ?? process.getuid?.(),
+      siblingConfig: overrides?.siblingConfig ?? SIBLING_CONFIG,
+      fetchImpl: overrides?.fetchImpl ?? globalThis.fetch,
+      nodeVersion: overrides?.nodeVersion ?? process.version,
+      hostName: overrides?.hostName ?? (env.ORCA_SEATLINK_HOST || thisHost()),
+      ...(overrides?.serviceStatus ? { serviceStatus: overrides.serviceStatus } : {}),
+      ...(overrides?.findOtherServers ? { findOtherServers: overrides.findOtherServers } : {}),
+    };
+
+    const prep = await preparePairing({ url: urlOpt, tenant: tenantOpt }, pairDeps);
+    if (!prep.ok) {
+      const body = `${prep.what}${prep.todo ? `\n${prep.todo}` : ""}`;
+      await notify(body);
+      return { ok: false, reason: prep.code, what: prep.what, todo: prep.todo };
+    }
+
+    const headlessOwned = Boolean(prep.old && serveMode(prep.old) === "launchd");
+
+    if (prep.approval?.ok) {
+      const nextStep = headlessOwned
+        ? "Approval is pending. Once approved in your browser, the background service handles serving."
+        : 'Approval is pending. After tapping Approve in your browser, run "Mupot Seatlink: Connect this computer" again to save your bots and start serving.';
+      const body = `Open this link to approve ${prep.host}:\nCode: ${prep.approval.code}\n${prep.approval.url}\n${nextStep}`;
+      await notify(body);
+      const openFn = overrides?.openBrowser ?? ((url) => openVerifiedUrl(url, { platform: pairDeps.platform, run: pairDeps.run }));
+      const opened = safeOpts.noOpen === true ? { ok: false } : await openFn(prep.approval.url);
+      return {
+        ok: true,
+        status: "pending",
+        saved: false,
+        serving: false,
+        code: prep.approval.code,
+        url: prep.approval.url,
+        requestId: prep.approval.requestId,
+        openedBrowser: opened.ok === true,
+      };
+    }
+
+    if (headlessOwned) {
+      const granted = prep.lookup.granted ?? [];
+      const anyOff = granted.some((g) => !handbackEnabled(g));
+      const hbLine = granted.length === 0
+        ? "No bots granted yet."
+        : anyOff
+          ? handbackGuidance(prep.api)
+          : "Task handback: on.";
+      const body = `${prep.host} is approved (${granted.length} approved bot${granted.length === 1 ? "" : "s"}). Served by the background service (plugin stays idle). Code: ${prep.localCode}\n${hbLine}${prep.addBotsNote ? `\n${prep.addBotsNote}` : ""}`;
+      await notify(body);
+      return {
+        ok: true,
+        status: "approved",
+        mode: "headless",
+        saved: false,
+        serving: false,
+        code: prep.localCode,
+        hostAgentId: prep.lookup.hostAgentId,
+        grantedCount: granted.length,
+        handback: granted.length > 0 && !anyOff ? "on" : "off",
+        ...(prep.addBotsNote ? { addBotsNote: prep.addBotsNote } : {}),
+      };
+    }
+
+    // Plugin mode: verify no foreign/unknown/running/enabled background service owns this computer,
+    // persist the approved managed fleet (preserving any disabled seats), and activate serving.
+    const blocker = await checkPluginModeBlockers({ deps: pairDeps, stateDir, checkLock });
+    if (blocker.blocked) {
+      const body = `${blocker.what}${blocker.todo ? `\n${blocker.todo}` : ""}`;
+      await notify(body);
+      return { ok: false, reason: blocker.code, what: blocker.what, todo: blocker.todo };
+    }
+
+    const { bots, disabledSeats, byAgentId } = resolveManagedFleetSeats({
+      oldConfig: prep.old,
+      host: prep.host,
+      granted: prep.lookup.granted,
+      listedBots: prep.listed.bots,
+    });
+    const fleetName = prep.prev?.name ?? `seatlink-${slug(prep.host)}`;
+    const { config: nextConfig } = buildConfig({
+      old: prep.old,
+      api: prep.api,
+      tenant: prep.tenant,
+      host: prep.host,
+      hostId: prep.lookup.hostAgentId,
+      keyFile: prep.keyFile,
+      bots,
+      fleetName,
+      service: false,
+      disabledSeats,
+    });
+    delete nextConfig.serve;
+    nextConfig.serve_lock = true;
+    writeConfigFile(prep.loc.file, nextConfig);
+    config = nextConfig;
+
+    const reloaded = await reloadInPlace(nextConfig);
+    if (!reloaded.started) {
+      const body = `Saved ${prep.loc.file}, but plugin could not start serving: ${reloaded.reason ?? "unknown"}.`;
+      await notify(body);
+      return {
+        ok: false,
+        reason: "plugin_start_failed",
+        saved: true,
+        serving: false,
+        configFile: prep.loc.file,
+        what: body,
+      };
+    }
+
+    const anyOff = bots.some((b) => !handbackEnabled(byAgentId.get(b.agent_id)));
+    const hbLine = bots.length === 0
+      ? (disabledSeats.length > 0 ? `${disabledSeats.length} seat(s) remain locally disabled.` : "No active bots granted yet.")
+      : anyOff
+        ? handbackGuidance(prep.api)
+        : "Task handback: on.";
+    const body = `${prep.host} is connected and serving ${bots.length} bot${bots.length === 1 ? "" : "s"}${bots.length ? ` (${bots.map((b) => b.name).join(", ")})` : ""}. Code: ${prep.localCode}\n${hbLine}${prep.addBotsNote ? `\n${prep.addBotsNote}` : ""}`;
+    await notify(body);
+    return {
+      ok: true,
+      status: "approved",
+      mode: "plugin",
+      saved: true,
+      serving: true,
+      configFile: prep.loc.file,
+      code: prep.localCode,
+      hostAgentId: prep.lookup.hostAgentId,
+      grantedCount: bots.length,
+      seats: bots.map((b) => b.name),
+      handback: bots.length > 0 && !anyOff ? "on" : "off",
+      ...(prep.addBotsNote ? { addBotsNote: prep.addBotsNote } : {}),
+    };
+  });
+
   // Activations are serialized: each one starts only after every earlier activation has started
   // (or given up) and the previous one has been retired (seats stopped, drained, lock released).
   // So a burst of activations during a drain always ends with the last one serving.
@@ -171,7 +371,7 @@ export default async function activate(ctx) {
   act.chained = before
     .then(() => prev?.retire())
     .then(() => {
-      if (config) start(act, config, log);
+      if (config) start(act, config, log, overrides);
     })
     .catch((e) => log(`activation ${act.id.slice(0, 8)}: start failed: ${e.message}`));
   REALM.tail = act.chained;

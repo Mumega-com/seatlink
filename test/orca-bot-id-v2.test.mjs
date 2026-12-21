@@ -942,3 +942,261 @@ test("continuous discovery: auto-falls back to v1 when server rejects v2 on add_
   assert.equal(srv.calls[0].body.sig_version, 2);
   assert.equal("sig_version" in srv.calls[1].body, false);
 });
+
+// ── 5. Carried Slice-S1 P2s: restart recovery, bound conflict isolation, and >MAX_BOTS overflow ──
+
+test("P2-a: watchGrants recovers and reconciles already-ungranted local bots across service restart (grant_reload off) while preserving zero-network idle steady state", async () => {
+  // Case 1: Service restarts while bot-beta is already present locally with a pending approval link.
+  const k = freshKey();
+  const cfg = makeConfig(k.file);
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [k.x]: HOST_ID }, allowAddBots: true });
+  srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" });
+
+  // Both bot-alpha (already granted) and bot-beta (ungranted, pending approval before restart) exist at startup.
+  const localBots = [
+    { id: "bot-alpha", name: "Alpha", agent: "claude", paused: false },
+    { id: "bot-beta", name: "Beta", agent: "codex", paused: false },
+  ];
+  const deps = { config: cfg, host: "example-host", fetchImpl: srv.fetchImpl, listBots: async () => ({ ok: true, bots: localBots }), approvals: createApprovalCache() };
+  const current = await resolveGrantedSeats(deps);
+  assert.equal(current.state, "approved");
+  assert.deepEqual(current.added, ["Alpha"]);
+
+  let changedRes = null;
+  const slept = [];
+  let tick = 0;
+  await watchGrants({
+    ...deps,
+    current,
+    log: () => {},
+    firstMs: 50,
+    maxMs: 200,
+    discoveryMs: 500,
+    onChange: async (res) => { changedRes = res; },
+    sleep: async (ms) => {
+      slept.push(ms);
+      tick++;
+      if (tick === 2) {
+        // User approves the pre-existing link after restart -> must reconcile and trigger onChange!
+        srv.whoami.grant(HOST_ID, { agent_id: AGENT_BETA, slug: "beta", name: "Beta", runtime: "codex", orca_bot_id: "bot-beta" });
+      }
+    },
+  });
+
+  assert.equal(srv.calls.length, 1, "startup immediately recovered/asked approval door for ungranted bot-beta");
+  assert.deepEqual(srv.calls[0].body.bots, [{ name: "Beta", agent_id: null, orca_bot_id: "bot-beta" }]);
+  assert.deepEqual(slept, [50, 100], "entered reconciliation polling without waiting 5m idle");
+  assert.ok(changedRes, "approving existing link after restart reconciled and triggered onChange");
+  assert.deepEqual(changedRes.added.sort(), ["Alpha", "Beta"]);
+
+  // Case 2: Refusal (409 already_enrolled on older pot without add_bots) settles into zero-network idle steady state
+  const k2 = freshKey();
+  const cfg2 = makeConfig(k2.file);
+  const srv2 = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [k2.x]: HOST_ID }, allowAddBots: false });
+  srv2.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" });
+  const deps2 = { config: cfg2, host: "example-host", fetchImpl: srv2.fetchImpl, listBots: async () => ({ ok: true, bots: localBots }), approvals: createApprovalCache() };
+  const cur2 = await resolveGrantedSeats(deps2);
+  const ac2 = new AbortController();
+  const slept2 = [];
+  let callsAfterFirstSleep = 0;
+  let t2 = 0;
+  await watchGrants({
+    ...deps2,
+    current: cur2,
+    log: () => {},
+    signal: ac2.signal,
+    firstMs: 50,
+    maxMs: 200,
+    discoveryMs: 500,
+    onChange: async () => { throw new Error("unexpected onChange"); },
+    sleep: async (ms) => {
+      slept2.push(ms);
+      t2++;
+      if (t2 === 1) callsAfterFirstSleep = srv2.calls.length + srv2.whoami.calls.length;
+      if (t2 === 3) ac2.abort();
+    },
+  });
+  assert.deepEqual(slept2, [500, 500, 500], "after non-retryable refusal, stays on 5m idle timer");
+  assert.equal(srv2.calls.length + srv2.whoami.calls.length, callsAfterFirstSleep, "zero network calls in idle steady state after refusal");
+});
+
+test("P2-b: bound orca_bot_id conflict never offers unrelated local bots in matchGrants or interactive seatlink init", async () => {
+  const localBots = [
+    { id: "bot-shared", name: "SharedBot", agent: "claude", paused: false },
+    { id: "bot-unrelated-1", name: "UnrelatedOne", agent: "codex", paused: false },
+    { id: "bot-unrelated-2", name: "UnrelatedTwo", agent: "claude", paused: false },
+  ];
+  const granted = [
+    { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "", orca_bot_id: "bot-shared" },
+    { agent_id: AGENT_BETA, slug: "beta", name: "Beta", runtime: "", orca_bot_id: "bot-shared" },
+  ];
+
+  // Unit check: matchGrants returns explicit boundConflict with ONLY the conflicting bound bot in choices
+  const m = matchGrants(granted, localBots);
+  assert.deepEqual(m.matched, []);
+  assert.equal(m.ambiguous.length, 2);
+  for (const entry of m.ambiguous) {
+    assert.equal(entry.boundConflict, "bot-shared");
+    assert.deepEqual(entry.choices.map((b) => b.id), ["bot-shared"], "must NEVER include unrelated local bots");
+  }
+
+  // Interactive `seatlink init` check: reports conflict cleanly without prompting or offering unrelated local bots
+  const home = tmp();
+  const dir = path.join(home, ".config/orca-seatlink");
+  fs.mkdirSync(dir, { recursive: true });
+  const kf = path.join(dir, "host-key.jwk");
+  const x = createHostKey(kf);
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [x]: HOST_ID } });
+  for (const g of granted) srv.whoami.grant(HOST_ID, g);
+
+  const run = async (cmd, args) => {
+    if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: localBots } }), stderr: "" };
+    if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
+    return { ok: true, code: 0, stdout: "", stderr: "" };
+  };
+  // Queue answers: api, tenant, confirm save ("y"). If init ever prompted for a bot choice, it would consume "y" and fail/misbehave.
+  const io = makeTestIo([API, TENANT, "y"]);
+  const code = await cliMain(["init", "--no-service"], {
+    io,
+    home,
+    env: { HOME: home },
+    siblingConfig: "/nonexistent/seatlink-test/fleets.json",
+    platform: "linux",
+    uid: process.getuid(),
+    hostName: "example-host",
+    orcaCli: "/usr/bin/orca",
+    node: "/usr/bin/node",
+    pluginDir: path.join(import.meta.dirname, ".."),
+    stateDir: path.join(home, "state"),
+    run,
+    fetchImpl: srv.fetchImpl,
+  });
+  assert.equal(code, 0, io.text());
+  assert.match(io.text(), /mupot bound more than one agent to Orca bot "SharedBot" \(id "bot-shared"\)/);
+  assert.doesNotMatch(io.text(), /Which Orca bot is/, "bound conflict must never prompt interactively");
+  assert.doesNotMatch(io.text(), /UnrelatedOne|UnrelatedTwo/, "unrelated local bots must never be offered");
+  const savedCfg = JSON.parse(fs.readFileSync(path.join(dir, "fleets.json"), "utf8"));
+  assert.deepEqual(savedCfg.fleets[0].seats, [], "conflicting bound agents are not silently mapped to unrelated bots");
+});
+
+test("P2-c: watchGrants discovery batch > MAX_BOTS (16) only advances seen baseline for sent bots so overflow bots are requested next", async () => {
+  const k = freshKey();
+  const cfg = makeConfig(k.file);
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [k.x]: HOST_ID }, allowAddBots: true });
+  srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" });
+
+  let localBots = [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }];
+  const deps = { config: cfg, host: "example-host", fetchImpl: srv.fetchImpl, listBots: async () => ({ ok: true, bots: localBots }), approvals: createApprovalCache() };
+  const current = await resolveGrantedSeats(deps);
+
+  // Create 20 new local bots (exceeds MAX_BOTS = 16 -> 16 in batch 1, 4 overflow in batch 2)
+  const twenty = Array.from({ length: 20 }, (_, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return { id: `bot-new-${n}`, name: `BotNew${n}`, agent: "codex", paused: false };
+  });
+
+  let clock = Date.now();
+  const discoveries = [];
+  let changedRes = null;
+  let tick = 0;
+  await watchGrants({
+    ...deps,
+    current,
+    log: () => {},
+    now: () => clock,
+    firstMs: 50,
+    maxMs: 200,
+    discoveryMs: 500,
+    onDiscovery: (ans, bots) => discoveries.push({ ok: ans.ok, ids: bots.map((b) => b.id) }),
+    onChange: async (res) => { changedRes = res; },
+    sleep: async () => {
+      tick++;
+      if (tick === 1) {
+        // All 20 new bots appear at once
+        localBots = [...localBots, ...twenty];
+      } else if (tick === 2) {
+        // Admin stops the first 16 bots so batch 1 clears; the 4 overflow bots must be requested next!
+        for (let i = 0; i < 16; i++) {
+          const n = String(i + 1).padStart(2, "0");
+          srv.whoami.stop(HOST_ID, {
+            agent_id: `bbbbbbbb-0000-4000-8000-0000000000${n}`,
+            stopped_at: "2026-12-20T00:00:00Z",
+            orca_bot_id: `bot-new-${n}`,
+          });
+        }
+      } else if (tick === 3) {
+        // Admin approves one of the 4 overflow bots -> must reconcile and trigger onChange!
+        srv.whoami.grant(HOST_ID, {
+          agent_id: AGENT_BETA,
+          slug: "botnew17",
+          name: "BotNew17",
+          runtime: "codex",
+          orca_bot_id: "bot-new-17",
+        });
+      }
+    },
+  });
+
+  assert.equal(srv.calls.length, 2, "batch 1 sent 16 bots, batch 2 sent the 4 overflow bots");
+  assert.equal(srv.calls[0].body.bots.length, 16);
+  assert.deepEqual(
+    srv.calls[1].body.bots.map((b) => b.orca_bot_id),
+    ["bot-new-17", "bot-new-18", "bot-new-19", "bot-new-20"],
+    "overflow bots were NOT silently skipped",
+  );
+  assert.equal(discoveries[0].ids.length, 16);
+  assert.deepEqual(discoveries[1].ids, ["bot-new-17", "bot-new-18", "bot-new-19", "bot-new-20"]);
+  assert.ok(changedRes, "approved overflow bot reconciled and triggered onChange");
+  assert.ok(changedRes.added.includes("BotNew17"));
+});
+
+test("watchGrants includePending prioritization: keeps existing pending bots ahead of alphabetically-earlier overflow bots when capping to MAX_BOTS", async () => {
+  const k = freshKey();
+  const cfg = makeConfig(k.file);
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [k.x]: HOST_ID }, allowAddBots: true });
+  srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" });
+
+  // 10 Zeta bots arrive first -> become pendingApproval (10 < 16).
+  const zetas = Array.from({ length: 10 }, (_, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return { id: `bot-zeta-${n}`, name: `Zeta${n}`, agent: "codex", paused: false };
+  });
+  // Then 10 alphabetically-earlier Aaa bots arrive while Zetas are still pending (total 20 > 16).
+  const aaas = Array.from({ length: 10 }, (_, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return { id: `bot-aaa-${n}`, name: `Aaa${n}`, agent: "codex", paused: false };
+  });
+
+  let localBots = [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }];
+  const deps = { config: cfg, host: "example-host", fetchImpl: srv.fetchImpl, listBots: async () => ({ ok: true, bots: localBots }), approvals: createApprovalCache() };
+  const current = await resolveGrantedSeats(deps);
+
+  const ac = new AbortController();
+  let tick = 0;
+  await watchGrants({
+    ...deps,
+    current,
+    log: () => {},
+    signal: ac.signal,
+    firstMs: 50,
+    maxMs: 200,
+    discoveryMs: 500,
+    onChange: async () => {},
+    sleep: async () => {
+      tick++;
+      if (tick === 1) localBots = [...localBots, ...zetas];
+      else if (tick === 2) localBots = [...localBots, ...aaas];
+      else if (tick === 3) ac.abort();
+    },
+  });
+
+  assert.equal(srv.calls.length, 2);
+  assert.equal(srv.calls[0].body.bots.length, 10);
+  const batch2Ids = srv.calls[1].body.bots.map((b) => b.orca_bot_id);
+  assert.equal(batch2Ids.length, 16);
+  for (const z of zetas) {
+    assert.ok(batch2Ids.includes(z.id), `pending bot ${z.id} must stay prioritized ahead of alphabetically-earlier overflow`);
+  }
+  const aaaCount = batch2Ids.filter((id) => id.startsWith("bot-aaa-")).length;
+  assert.equal(aaaCount, 6, "only the 6 remaining slots under MAX_BOTS are filled from overflow bots");
+});
