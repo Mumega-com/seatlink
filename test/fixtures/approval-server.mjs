@@ -22,11 +22,20 @@ export function contractBytes({ tenant, x, ts, nonce, computer, bots }) {
   );
 }
 
-const KEYS = ["x", "ts", "nonce", "computer", "bots", "sig"];
+export function contractBytesV2({ tenant, x, ts, nonce, computer, bots }) {
+  return Buffer.from(
+    ["seat-events-approval-request:v2", tenant, x, String(ts), nonce, computer, String(bots.length), ...bots.map((b) => `${b.name}\t${b.agent_id ?? ""}\t${b.orca_bot_id ?? ""}`)].join("\n"),
+    "utf8",
+  );
+}
+
+const KEYS_V1 = ["x", "ts", "nonce", "computer", "bots", "sig"];
+const KEYS_V2 = ["sig_version", "x", "ts", "nonce", "computer", "bots", "sig"];
+const ORCA_BOT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 // now: the clock the signature window uses; clock: the one request expiry uses (a test moves it alone).
 // errors: queued { status, body } answers returned (one each) before the normal door runs.
-export function approvalServer({ tenant = "mumega", publicOrigin = "https://mupot.mumega.com", registered = {}, now = () => Math.floor(Date.now() / 1000), clock = now, errors = [], mismatchCode = null, expiresInSec = 86400, doorOff = false } = {}) {
+export function approvalServer({ tenant = "mumega", publicOrigin = "https://mupot.mumega.com", registered = {}, now = () => Math.floor(Date.now() / 1000), clock = now, errors = [], mismatchCode = null, expiresInSec = 86400, doorOff = false, v1Only = false, allowAddBots = false } = {}) {
   const who = whoamiServer({ tenant, registered, now });
   const calls = [];
   const seen = new Set();
@@ -42,26 +51,57 @@ export function approvalServer({ tenant = "mumega", publicOrigin = "https://mupo
     const queued = errors.shift();
     if (queued) return json(queued.status, queued.body);
     if (Buffer.byteLength(init.body) > 8192) return json(400, { error: "bad_request", detail: "body" });
-    if (Object.keys(b).some((k) => !KEYS.includes(k))) return json(400, { error: "bad_request", detail: "body" });
+    const isV2 = b.sig_version !== undefined;
+    if (isV2 && v1Only) return json(400, { error: "bad_request", detail: "body" });
+    if (isV2 && b.sig_version !== 2) return json(400, { error: "bad_request", detail: "sig_version" });
+    const allowedKeys = isV2 ? KEYS_V2 : KEYS_V1;
+    if (Object.keys(b).some((k) => !allowedKeys.includes(k))) return json(400, { error: "bad_request", detail: "body" });
     if (Math.abs(now() - b.ts) > 300) return json(401, { error: "stale_signature" });
     let ok = false;
     try {
       const pub = crypto.createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: b.x }, format: "jwk" });
-      ok = crypto.verify(null, contractBytes({ tenant, ...b }), pub, Buffer.from(b.sig, "base64url"));
+      const bytes = isV2 ? contractBytesV2({ tenant, ...b }) : contractBytes({ tenant, ...b });
+      ok = crypto.verify(null, bytes, pub, Buffer.from(b.sig, "base64url"));
     } catch {
       ok = false;
     }
     if (!ok) return json(401, { error: "unauthorized" });
     if (!Array.isArray(b.bots) || b.bots.length < 1 || b.bots.length > 16) return json(400, { error: "bad_request", detail: "bots" });
+    if (isV2) {
+      const seenBotIds = new Set();
+      const seenNames = new Set();
+      for (const bot of b.bots) {
+        if (!bot || typeof bot !== "object" || Object.keys(bot).some((k) => k !== "name" && k !== "agent_id" && k !== "orca_bot_id")) {
+          return json(400, { error: "bad_request", detail: "bots" });
+        }
+        if (bot.orca_bot_id !== null && bot.orca_bot_id !== undefined) {
+          if (typeof bot.orca_bot_id !== "string" || !ORCA_BOT_ID_RE.test(bot.orca_bot_id) || seenBotIds.has(bot.orca_bot_id)) {
+            return json(400, { error: "bad_request", detail: "bots" });
+          }
+          seenBotIds.add(bot.orca_bot_id);
+        } else {
+          const key = String(bot.name ?? "").toLowerCase();
+          if (seenNames.has(key)) return json(400, { error: "bad_request", detail: "bots" });
+          seenNames.add(key);
+        }
+      }
+    } else {
+      for (const bot of b.bots) {
+        if (!bot || typeof bot !== "object" || Object.keys(bot).some((k) => k !== "name" && k !== "agent_id")) {
+          return json(400, { error: "bad_request", detail: "bots" });
+        }
+      }
+      const names = b.bots.map((x) => x.name);
+      if (new Set(names.map((n) => n.toLowerCase())).size !== names.length) return json(400, { error: "bad_request", detail: "bots" });
+    }
     const names = b.bots.map((x) => x.name);
-    if (new Set(names.map((n) => n.toLowerCase())).size !== names.length) return json(400, { error: "bad_request", detail: "bots" });
     for (const n of [b.computer, ...names]) {
       if (typeof n !== "string" || n !== n.trim() || n.length < 1 || n.length > 80 || /[\u0000-\u001f\u007f-\u009f\u2028\u2029]/.test(n)) return json(400, { error: "bad_request", detail: n === b.computer ? "computer" : "bots" });
     }
     if (!/^[A-Za-z0-9_-]{16,128}$/.test(b.nonce)) return json(400, { error: "bad_request", detail: "nonce" });
     if (seen.has(b.nonce)) return json(409, { error: "replay" });
     seen.add(b.nonce);
-    if (registered[b.x]) return json(409, { error: "already_enrolled" });
+    if (registered[b.x] && !allowAddBots) return json(409, { error: "already_enrolled" });
     const fingerprint = JSON.stringify([b.computer, b.bots]);
     let o = open.get(b.x);
     const created = !o || o.fingerprint !== fingerprint || o.expires <= clock();
@@ -70,7 +110,7 @@ export function approvalServer({ tenant = "mumega", publicOrigin = "https://mupo
       open.set(b.x, o);
     }
     const path = `/computers/approve/${o.request_id}`;
-    return json(200, { ok: true, request_id: o.request_id, path, url: `${publicOrigin}${path}`, code: mismatchCode ?? contractCode(tenant, b.x), expires_at: new Date(o.expires * 1000).toISOString(), created });
+    return json(200, { ok: true, ...(allowAddBots && registered[b.x] ? { kind: "add_bots" } : {}), request_id: o.request_id, path, url: `${publicOrigin}${path}`, code: mismatchCode ?? contractCode(tenant, b.x), expires_at: new Date(o.expires * 1000).toISOString(), created });
   };
   return { fetchImpl, calls, whoami: who, tenant, register: (x, id) => { registered[x] = id; who.register(x, id); } };
 }
