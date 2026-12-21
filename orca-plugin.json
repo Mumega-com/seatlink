@@ -10,7 +10,10 @@
   "main": "main.mjs",
   "contributes": {
     "events": [{ "on": "agent.status.changed" }],
-    "commands": [{ "id": "status", "title": "Mupot Seatlink: status", "context": "global" }]
+    "commands": [
+      { "id": "status", "title": "Mupot Seatlink: status", "context": "global" },
+      { "id": "connect", "title": "Mupot Seatlink: Connect this computer", "context": "global" }
+    ]
   },
   "capabilities": [{ "kind": "events:subscribe" }, { "kind": "notifications:show" }]
 }

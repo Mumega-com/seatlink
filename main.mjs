@@ -20,12 +20,17 @@
 // activation they belong to.
 
 import crypto from "node:crypto";
+import os from "node:os";
+import path from "node:path";
 import { createSeatlink } from "./lib/service.mjs";
 import { listBots } from "./lib/setup/init.mjs";
+import { handbackGuidance, openVerifiedUrl, preparePairing } from "./lib/setup/connect.mjs";
 import { runCommand } from "./lib/setup/version.mjs";
 import { makeOrca, resolveOrcaCli } from "./lib/orca.mjs";
-import { LOG_FILE, appendLine, loadConfig } from "./lib/state.mjs";
-import { makeServeLock, guardServe, serveMode, serveLockEnabled } from "./lib/serve-lock.mjs";
+import { SIBLING_CONFIG } from "./lib/config-file.mjs";
+import { handbackEnabled } from "./lib/host-identity.mjs";
+import { LOG_FILE, STATE_DIR, appendLine, loadConfig, thisHost } from "./lib/state.mjs";
+import { inspectServeLock, makeServeLock, guardServe, serveMode, serveLockEnabled } from "./lib/serve-lock.mjs";
 
 // The Orca bots on this computer, for the approval request (the real names, never seat labels).
 const orcaBots = () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() });
@@ -124,7 +129,7 @@ function start(act, config, log) {
   }
 }
 
-export default async function activate(ctx) {
+export default async function activate(ctx, overrides = null) {
   const log = (msg) => {
     const line = `[${new Date().toISOString()}] ${msg}`;
     ctx.log(line);
@@ -139,6 +144,16 @@ export default async function activate(ctx) {
   REALM.current = act;
   mine = act;
 
+  let config = null;
+  try {
+    config = loadConfig();
+  } catch (e) {
+    // Still retire the earlier activation below: this one is now current, so leaving the old one
+    // serving would orphan it (no later activation or deactivate() would ever stop it).
+    act.idleReason = `config unreadable (${e.message})`;
+    log(`start failed: ${e.message}`);
+  }
+
   ctx.events.on("agent.status.changed", (payload) => act.service?.onAgentStatus(payload));
   ctx.commands.register("status", async () => {
     if (!act.service) {
@@ -151,15 +166,75 @@ export default async function activate(ctx) {
     return rows;
   });
 
-  let config = null;
-  try {
-    config = loadConfig();
-  } catch (e) {
-    // Still retire the earlier activation below: this one is now current, so leaving the old one
-    // serving would orphan it (no later activation or deactivate() would ever stop it).
-    act.idleReason = `config unreadable (${e.message})`;
-    log(`start failed: ${e.message}`);
-  }
+  ctx.commands.register("connect", async (opts = {}) => {
+    const notify = (body) => ctx.host.call("notifications.show", { title: "Mupot Seatlink", body: String(body).slice(0, 1000) }).catch(() => {});
+    const env = overrides?.env ?? process.env;
+    const stateDir = overrides?.stateDir ?? STATE_DIR;
+    const checkLock = overrides?.inspectServeLock ?? inspectServeLock;
+    // Honor single-server serve.lock invariant: in plugin mode, never pair/serve over a live headless daemon.
+    if (config && serveMode(config) !== "launchd") {
+      const lockState = checkLock({ file: path.join(stateDir, "serve.lock") });
+      if (lockState.held && lockState.holder?.role !== "orca-plugin") {
+        const body = `Another seatlink server (${lockState.holder?.role ?? "headless"} pid ${lockState.holder?.pid ?? "?"}) holds serve.lock. Keep only one server (disable the plugin or run \`seatlink service uninstall\`).`;
+        await notify(body);
+        return { ok: false, reason: "serve_lock_held", what: body };
+      }
+    }
+
+    const pairDeps = {
+      run: overrides?.run ?? runCommand,
+      orcaCli: overrides?.orcaCli ?? resolveOrcaCli(),
+      platform: overrides?.platform ?? process.platform,
+      home: overrides?.home ?? os.homedir(),
+      env,
+      uid: overrides?.uid ?? process.getuid?.(),
+      siblingConfig: overrides?.siblingConfig ?? SIBLING_CONFIG,
+      fetchImpl: overrides?.fetchImpl ?? globalThis.fetch,
+      nodeVersion: overrides?.nodeVersion ?? process.version,
+      hostName: overrides?.hostName ?? (env.ORCA_SEATLINK_HOST || thisHost()),
+    };
+
+    const prep = await preparePairing({ url: opts?.url, tenant: opts?.tenant }, pairDeps);
+    if (!prep.ok) {
+      const body = `${prep.what}${prep.todo ? `\n${prep.todo}` : ""}`;
+      await notify(body);
+      return { ok: false, reason: prep.code, what: prep.what, todo: prep.todo };
+    }
+
+    if (prep.approval?.ok) {
+      const body = `Open this link to approve ${prep.host}:\nCode: ${prep.approval.code}\n${prep.approval.url}`;
+      await notify(body);
+      const openFn = overrides?.openBrowser ?? ((url) => openVerifiedUrl(url, { platform: pairDeps.platform, run: pairDeps.run }));
+      const opened = opts?.noOpen === true ? { ok: false } : await openFn(prep.approval.url);
+      return {
+        ok: true,
+        status: "pending",
+        code: prep.approval.code,
+        url: prep.approval.url,
+        requestId: prep.approval.requestId,
+        openedBrowser: opened.ok === true,
+      };
+    }
+
+    const granted = prep.lookup.granted ?? [];
+    const anyOff = granted.some((g) => !handbackEnabled(g));
+    const hbLine = granted.length === 0
+      ? "No bots granted yet."
+      : anyOff
+        ? handbackGuidance(prep.api)
+        : "Task handback: on.";
+    const body = `${prep.host} is connected (${granted.length} approved bot${granted.length === 1 ? "" : "s"}). Code: ${prep.localCode}\n${hbLine}`;
+    await notify(body);
+    return {
+      ok: true,
+      status: "approved",
+      code: prep.localCode,
+      hostAgentId: prep.lookup.hostAgentId,
+      grantedCount: granted.length,
+      handback: granted.length > 0 && !anyOff ? "on" : "off",
+    };
+  });
+
   // Activations are serialized: each one starts only after every earlier activation has started
   // (or given up) and the previous one has been retired (seats stopped, drained, lock released).
   // So a burst of activations during a drain always ends with the last one serving.
