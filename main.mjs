@@ -24,7 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { createSeatlink } from "./lib/service.mjs";
 import { buildConfig, listBots, slug } from "./lib/setup/init.mjs";
-import { checkPluginModeBlockers, handbackGuidance, openVerifiedUrl, preparePairing, resolveManagedFleetSeats } from "./lib/setup/connect.mjs";
+import { checkPluginModeBlockers, handbackGuidance, openVerifiedUrl, preparePairing, recheckConfigBeforeSave, resolveManagedFleetSeats } from "./lib/setup/connect.mjs";
 import { runCommand } from "./lib/setup/version.mjs";
 import { makeOrca, resolveOrcaCli } from "./lib/orca.mjs";
 import { SIBLING_CONFIG, writeConfigFile } from "./lib/config-file.mjs";
@@ -179,6 +179,9 @@ export default async function activate(ctx, overrides = null) {
 
   // Safely reload/start this activation's in-process service after persisting plugin config.
   const reloadInPlace = (nextConfig) => {
+    if (act.retiring || REALM.current !== act) {
+      return Promise.resolve({ started: false, reason: act.idleReason ?? "deactivated" });
+    }
     const prevTail = REALM.tail ?? Promise.resolve();
     const prevReload = act.reloadDrain;
     const job = prevTail
@@ -298,15 +301,35 @@ export default async function activate(ctx, overrides = null) {
       return { ok: false, reason: blocker.code, what: blocker.what, todo: blocker.todo };
     }
 
+    // Re-read fleets.json from disk immediately before writing paired seats (after async plugin
+    // checks), failing closed on corrupt JSON or concurrent repointing while preserving any
+    // concurrent `enabled: false` seat disables and compatible non-managed fleets.
+    const fresh = recheckConfigBeforeSave({
+      deps: pairDeps,
+      initialConfig: prep.old,
+      api: prep.api,
+      tenant: prep.tenant,
+      host: prep.host,
+      keyFile: prep.keyFile,
+      disallowHeadlessSwitch: true,
+    });
+    if (!fresh.ok) {
+      const body = `${fresh.what}${fresh.todo ? `\n${fresh.todo}` : ""}`;
+      await notify(body);
+      return { ok: false, reason: fresh.code, saved: false, serving: false, what: fresh.what, todo: fresh.todo };
+    }
+    const freshOld = fresh.config;
+    const freshPrev = fresh.prev;
+
     const { bots, disabledSeats, byAgentId } = resolveManagedFleetSeats({
-      oldConfig: prep.old,
+      oldConfig: freshOld,
       host: prep.host,
       granted: prep.lookup.granted,
       listedBots: prep.listed.bots,
     });
-    const fleetName = prep.prev?.name ?? `seatlink-${slug(prep.host)}`;
+    const fleetName = freshPrev?.name ?? `seatlink-${slug(prep.host)}`;
     const { config: nextConfig } = buildConfig({
-      old: prep.old,
+      old: freshOld,
       api: prep.api,
       tenant: prep.tenant,
       host: prep.host,

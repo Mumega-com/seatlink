@@ -26,6 +26,7 @@ const API = "https://pot.example";
 const TENANT = "example-tenant";
 const HOST_ID = "11111111-2222-4333-8444-555555555555";
 const AGENT_ALPHA = "aaaaaaaa-0000-4000-8000-000000000001";
+const AGENT_BETA = "aaaaaaaa-0000-4000-8000-000000000002";
 const NO_SIBLING = "/nonexistent/seatlink-plugin-connect/fleets.json";
 
 const writeConfig = (c) => fs.writeFileSync(configFile, JSON.stringify({ fleets: [], stream_watch_ms: 0, serve_lock: true, mupot_api_url: API, mupot_tenant: TENANT, ...c }));
@@ -383,4 +384,241 @@ test("main.mjs reloadInPlace drain: deactivate()/retire() awaits in-flight reloa
   assert.equal(deactSettled, true);
   assert.equal(connectRes.serving, false, "retired activation must not restart after reload drain");
   assert.equal(fs.existsSync(SERVE_LOCK_FILE), false, "serve.lock released only after reload drain finished");
+});
+
+test("main.mjs connect re-reads fleets.json after async plugin checks: preserves concurrent enabled:false and fails closed on corrupt or repointed config", async () => {
+  const kf = path.join(home, ".config/orca-seatlink/host-key.jwk");
+  if (!fs.existsSync(kf)) createHostKey(kf);
+  const x = publicKeyX(kf);
+  const twoBots = [
+    { id: "bot-alpha", name: "Alpha", agent: "claude", paused: false },
+    { id: "bot-beta", name: "Beta", agent: "codex", paused: false },
+  ];
+  const makeSrv = () => {
+    const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [x]: HOST_ID } });
+    srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha", handback: false });
+    srv.whoami.grant(HOST_ID, { agent_id: AGENT_BETA, slug: "beta", name: "Beta", runtime: "codex", orca_bot_id: "bot-beta", handback: false });
+    const fetchImpl = async (url, init) => {
+      if (String(url).endsWith("/api/fleet/events/ticket")) {
+        const b = JSON.parse(init.body);
+        return jsonResp(200, { ok: true, ticket: "tk-test", agents: b.agents, refused: [] });
+      }
+      return srv.fetchImpl(url, init);
+    };
+    return { srv, fetchImpl };
+  };
+  const notInstalled = { installed: false, owned: false, running: false, enabled: false, state: "stopped", pid: null, file: null };
+
+  // Case A: concurrent enabled:false seat disable saved during async plugin checks is preserved
+  {
+    writeConfig({ serve: undefined, serve_lock: true });
+    const { fetchImpl } = makeSrv();
+    const { commands } = await activateWith({
+      run: fakeBotRun(twoBots),
+      fetchImpl,
+      serviceStatus: async () => {
+        // Simulate concurrent user edit disabling Beta while checkPluginModeBlockers runs
+        fs.writeFileSync(
+          configFile,
+          JSON.stringify({
+            config_version: 1,
+            serve_lock: true,
+            mupot_api_url: API,
+            mupot_tenant: TENANT,
+            fleets: [{
+              name: "seatlink-example-host",
+              managed_by: "seatlink init",
+              host: "example-host",
+              mode: "live",
+              transport: "channel",
+              auth_mode: "oauth-harness",
+              host_agent_id: HOST_ID,
+              host_key_file: kf,
+              seats: [
+                { seat: "beta", harness: "codex", mupot_agent_id: AGENT_BETA, delivery_kind: "bot", bot_id: "bot-beta", bot_name: "Beta", enabled: false },
+              ],
+            }],
+          }),
+          { mode: 0o600 },
+        );
+        return notInstalled;
+      },
+    });
+
+    const res = await commands.connect({ url: API, tenant: TENANT });
+    assert.equal(res.ok, true);
+    assert.equal(res.saved, true);
+    assert.equal(res.serving, true);
+    assert.deepEqual(res.seats, ["Alpha"], "concurrently disabled Beta must not be activated");
+    const saved = JSON.parse(fs.readFileSync(configFile, "utf8"));
+    const betaSeat = saved.fleets[0].seats.find((s) => s.bot_id === "bot-beta");
+    const alphaSeat = saved.fleets[0].seats.find((s) => s.bot_id === "bot-alpha");
+    assert.equal(alphaSeat?.enabled, true);
+    assert.equal(betaSeat?.enabled, false, "concurrent enabled:false seat disable preserved");
+    await main.deactivate();
+  }
+
+  // Case B: corrupt/unparseable JSON written during async plugin checks fails closed without overwriting
+  {
+    writeConfig({ serve: undefined, serve_lock: true });
+    const { fetchImpl } = makeSrv();
+    const corrupt = "{ broken json written mid-check";
+    const { commands, notes } = await activateWith({
+      run: fakeBotRun(twoBots),
+      fetchImpl,
+      serviceStatus: async () => {
+        fs.writeFileSync(configFile, corrupt, { mode: 0o600 });
+        return notInstalled;
+      },
+    });
+
+    const res = await commands.connect({ url: API, tenant: TENANT });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "config_unreadable");
+    assert.equal(res.saved, false);
+    assert.equal(res.serving, false);
+    assert.equal(fs.readFileSync(configFile, "utf8"), corrupt, "corrupt config must not be overwritten");
+    assert.match(notes.at(-1).body, /cannot be read/);
+    await main.deactivate();
+  }
+
+  // Case C: concurrent repoint to another pot during async plugin checks fails closed without overwriting
+  {
+    writeConfig({ serve: undefined, serve_lock: true });
+    const { fetchImpl } = makeSrv();
+    const repointed = JSON.stringify({
+      config_version: 1,
+      serve_lock: true,
+      mupot_api_url: "https://other.example",
+      mupot_tenant: "other-tenant",
+      fleets: [],
+    });
+    const { commands, notes } = await activateWith({
+      run: fakeBotRun(twoBots),
+      fetchImpl,
+      serviceStatus: async () => {
+        fs.writeFileSync(configFile, repointed, { mode: 0o600 });
+        return notInstalled;
+      },
+    });
+
+    const res = await commands.connect({ url: API, tenant: TENANT });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "config_changed");
+    assert.equal(res.saved, false);
+    assert.equal(res.serving, false);
+    assert.equal(fs.readFileSync(configFile, "utf8"), repointed, "repointed config must not be overwritten");
+    assert.match(notes.at(-1).body, /changed to https:\/\/other\.example/);
+    await main.deactivate();
+  }
+
+  // Case D: concurrent switch to serve: "headless" during async plugin checks fails closed
+  {
+    writeConfig({ serve: undefined, serve_lock: true });
+    const { fetchImpl } = makeSrv();
+    const headlessCfg = JSON.stringify({
+      config_version: 1,
+      serve: "headless",
+      serve_lock: true,
+      mupot_api_url: API,
+      mupot_tenant: TENANT,
+      fleets: [],
+    });
+    const { commands } = await activateWith({
+      run: fakeBotRun(twoBots),
+      fetchImpl,
+      serviceStatus: async () => {
+        fs.writeFileSync(configFile, headlessCfg, { mode: 0o600 });
+        return notInstalled;
+      },
+    });
+
+    const res = await commands.connect({ url: API, tenant: TENANT });
+    assert.equal(res.ok, false);
+    assert.equal(res.reason, "config_changed");
+    assert.equal(res.saved, false);
+    assert.equal(fs.readFileSync(configFile, "utf8"), headlessCfg, "headless config must not be overwritten");
+    await main.deactivate();
+  }
+});
+
+test("main.mjs reloadInPlace returns immediately for superseded/retired activation without circular await", async () => {
+  writeConfig({ serve: undefined, serve_lock: true });
+  const kf = path.join(home, ".config/orca-seatlink/host-key.jwk");
+  if (!fs.existsSync(kf)) createHostKey(kf);
+  const x = publicKeyX(kf);
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [x]: HOST_ID } });
+  srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha", handback: false });
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith("/api/fleet/events/ticket")) {
+      const b = JSON.parse(init.body);
+      return jsonResp(200, { ok: true, ticket: "tk-test", agents: b.agents, refused: [] });
+    }
+    return srv.fetchImpl(url, init);
+  };
+  const notInstalled = { installed: false, owned: false, running: false, enabled: false, state: "stopped", pid: null, file: null };
+
+  // 1. Activate act0 and hold its stop() behind gate0 so subsequent activations queue behind it.
+  await activateWith({ run: fakeBotRun(), fetchImpl });
+  const REALM = globalThis[Symbol.for("mupot-seatlink.activation")];
+  const act0 = REALM.current;
+  assert.ok(act0?.service, "act0 is serving");
+
+  let releaseGate0;
+  const gate0 = new Promise((r) => { releaseGate0 = r; });
+  const realStop0 = act0.service.stop.bind(act0.service);
+  act0.service.stop = async () => {
+    await gate0;
+    return realStop0();
+  };
+
+  // 2. Activate act1 (queued behind act0.retire()) and start its connect() paused in serviceStatus.
+  let enteredCheck1;
+  const check1Entered = new Promise((r) => { enteredCheck1 = r; });
+  let releaseCheck1;
+  const check1Gate = new Promise((r) => { releaseCheck1 = r; });
+
+  const a1 = await activateWith({
+    run: fakeBotRun(),
+    fetchImpl,
+    serviceStatus: async () => {
+      enteredCheck1();
+      await check1Gate;
+      return notInstalled;
+    },
+  });
+  const act1 = REALM.current;
+  assert.notEqual(act1, act0);
+
+  const connect1Promise = a1.commands.connect({ url: API, tenant: TENANT });
+  await check1Entered;
+
+  // 3. Supersede act1 with act2 BEFORE act0's drain finishes.
+  // Now REALM.current === act2 and REALM.tail === act2.chained (which awaits act1.retire()).
+  await activateWith({ run: fakeBotRun(), fetchImpl });
+  const act2 = REALM.current;
+  assert.notEqual(act2, act1);
+
+  // 4. Resume act1's connect(): it calls reloadInPlace() while superseded.
+  // Must return immediately without chaining onto REALM.tail or setting act1.reloadDrain (which would deadlock!).
+  releaseCheck1();
+  const res1 = await Promise.race([
+    connect1Promise,
+    new Promise((_, rej) => setTimeout(() => rej(new Error("superseded reloadInPlace deadlocked")), 2_000)),
+  ]);
+  assert.equal(res1.ok, false);
+  assert.equal(res1.reason, "plugin_start_failed");
+  assert.equal(res1.serving, false);
+
+  // 5. Release gate0: act0 retires -> act1 retires -> act2 starts cleanly with zero circular await.
+  releaseGate0();
+  await Promise.race([
+    REALM.tail,
+    new Promise((_, rej) => setTimeout(() => rej(new Error("REALM.tail deadlocked after superseded reloadInPlace")), 2_000)),
+  ]);
+  assert.equal(REALM.current, act2);
+  assert.ok(act2.service, "act2 started serving cleanly");
+
+  await main.deactivate();
+  assert.equal(fs.existsSync(SERVE_LOCK_FILE), false);
 });
