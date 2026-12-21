@@ -4,8 +4,9 @@
 import crypto from "node:crypto";
 import { canonicalWhoamiMessage } from "../../lib/host-identity.mjs";
 
-// grants: { [hostAgentId]: [{ agent_id, slug, name, runtime }] } — what mupot lists as `granted`.
-export function whoamiServer({ tenant = "mumega", registered = {}, grants = {}, now = () => Math.floor(Date.now() / 1000), fallback = null } = {}) {
+// grants: { [hostAgentId]: [{ agent_id, slug, name, runtime, orca_bot_id?, handback? }] } — what mupot lists as `granted`.
+// stopped: { [hostAgentId]: [{ agent_id, stopped_at, orca_bot_id? }] } — optional stopped list.
+export function whoamiServer({ tenant = "mumega", registered = {}, grants = {}, stopped = {}, now = () => Math.floor(Date.now() / 1000), fallback = null } = {}) {
   const seen = new Set();
   const calls = [];
   const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
@@ -31,7 +32,14 @@ export function whoamiServer({ tenant = "mumega", registered = {}, grants = {}, 
     if (seen.has(b.nonce)) return json(409, { error: "replay" });
     seen.add(b.nonce);
     const id = Array.isArray(hits) ? hits[0] : hits;
-    return json(200, { ok: true, agent_id: id, tenant, granted: grants[id] ?? [] });
+    const stopList = stopped[id];
+    return json(200, { ok: true, agent_id: id, tenant, granted: grants[id] ?? [], ...(Array.isArray(stopList) ? { stopped: stopList } : {}) });
   };
-  return { fetchImpl, calls, register: (x, id) => (registered[x] = id), grant: (host, agent) => (grants[host] ??= []).push(agent) };
+  return {
+    fetchImpl,
+    calls,
+    register: (x, id) => (registered[x] = id),
+    grant: (host, agent) => (grants[host] ??= []).push(agent),
+    stop: (host, entry) => (stopped[host] ??= []).push(entry),
+  };
 }

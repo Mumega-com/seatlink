@@ -376,11 +376,23 @@ test("the service waits quietly for the admin, then asks to restart once a bot i
   assert.notEqual(servedKey(changed.config, "testbox"), servedKey(current.config, "testbox"));
   assert.equal(RESTART_CODE, 76);
   assert.ok(logs.length <= 1, "no line per try");
-  // Already serving its bot: nothing is asked again.
+  // Already serving its bot: continuous discovery polls locally every 5m with zero network calls while unchanged.
   const served = await resolveGrantedSeats(deps);
-  let asked = 0;
-  await watchGrants({ ...deps, current: served, log: () => {}, sleep: async () => { asked++; }, onChange: async () => { asked++; } });
-  assert.equal(asked, 0);
+  const callsBefore = srv.calls.length;
+  let polls = 0;
+  let changes = 0;
+  const ac = new AbortController();
+  await watchGrants({
+    ...deps,
+    current: served,
+    log: () => {},
+    signal: ac.signal,
+    discoveryMs: 50,
+    sleep: async () => { if (++polls >= 3) ac.abort(); },
+    onChange: async () => { changes++; },
+  });
+  assert.equal(srv.calls.length, callsBefore, "zero network calls while local bots are unchanged");
+  assert.equal(changes, 0);
   // A hand-made config (no init fleet) is never looked up.
   const hand = await resolveGrantedSeats({ ...deps, config: { ...config, fleets: [{ ...config.fleets[0], managed_by: undefined }] } });
   assert.equal(hand.state, "unmanaged");
