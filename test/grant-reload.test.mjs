@@ -521,9 +521,16 @@ test("the loop keeps asking for local bots that are not granted yet, once per ch
     if (pass === 5) ac.abort();
     return fx.approved([grant(A1, "Juniper", "bot-juniper")], { bots });
   };
-  const askDoor = async (names) => (asked.push(names), { ok: false, reason: "already_enrolled", retry: false, status: 409 });
+  const askDoor = async (specs) => (asked.push(specs), { ok: false, reason: "already_enrolled", retry: false, status: 409 });
   await watchGrantReload({ fileConfig: fx.fileConfig, host: "h", resolve, service: fx.svc, askDoor, log: (l) => fx.logs.push(l), signal: ac.signal, sleep: async () => {} });
-  assert.deepEqual(asked, [["Loom"], ["Loom", "Scout"]], "asked again only when the set changed, and never for a woken bot");
+  assert.deepEqual(
+    asked,
+    [
+      [{ name: "Loom", orca_bot_id: "bot-loom" }],
+      [{ name: "Loom", orca_bot_id: "bot-loom" }, { name: "Scout", orca_bot_id: "bot-scout" }],
+    ],
+    "asked again only when the set changed, carrying v2 orca_bot_id, and never for a woken bot",
+  );
   assert.ok(fx.logs.some((l) => l.includes("not woken yet: Loom") && l.includes("already_enrolled")));
   await fx.svc.stop();
 });

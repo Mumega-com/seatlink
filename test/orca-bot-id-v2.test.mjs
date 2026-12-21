@@ -36,6 +36,9 @@ import {
 } from "../lib/grant-watch.mjs";
 import { createHostKey } from "../lib/setup/hostkey.mjs";
 import { loadHostKey } from "../lib/channel.mjs";
+import { makeTestIo } from "../lib/setup/io.mjs";
+import { main as cliMain } from "../lib/setup/cli.mjs";
+import { unwokenBots, watchGrantReload } from "../lib/grant-reload.mjs";
 import { approvalServer, contractBytes, contractBytesV2 } from "./fixtures/approval-server.mjs";
 
 const API = "https://pot.example";
@@ -257,6 +260,58 @@ test("v2 auto-fallback to v1 on older servers (400 body / sig_version / unsuppor
   });
   assert.deepEqual(badRes, { ok: false, reason: "bad_request", retry: false, detail: "computer", status: 400 });
   assert.equal(badSrv.calls.length, 1);
+
+  // Case 4: explicit sigVersion: 2 fails closed instead of downgrading to v1
+  const pinnedSrv = approvalServer({ tenant: TENANT, publicOrigin: API, v1Only: true });
+  const pinnedRes = await requestApproval({
+    api: API,
+    tenant: TENANT,
+    key: k.key,
+    computer: "example-host",
+    bots: [{ name: "bot-alpha", agent_id: null, orca_bot_id: "bot-1" }],
+    sigVersion: 2,
+    fetchImpl: pinnedSrv.fetchImpl,
+  });
+  assert.deepEqual(pinnedRes, { ok: false, reason: "bad_request", retry: false, detail: "body", status: 400 });
+  assert.equal(pinnedSrv.calls.length, 1, "explicit sigVersion: 2 must not downgrade to v1");
+});
+
+test("createApprovalCache: aligns v1 deduplicated fingerprint when >16 bots have duplicate display names", async () => {
+  const k = freshKey();
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, v1Only: true });
+  const cache = createApprovalCache();
+  // 16 bots with 2 duplicate display names -> 14 unique v1 names; bot #17 ("Zeta1" vs "Zeta2") enters v1's 16-bot cap
+  const base16 = [
+    { name: "DupA", orca_bot_id: "bot-01" },
+    { name: "DupA", orca_bot_id: "bot-02" },
+    { name: "DupB", orca_bot_id: "bot-03" },
+    { name: "DupB", orca_bot_id: "bot-04" },
+    ...Array.from({ length: 12 }, (_, i) => ({ name: `Name${String(i).padStart(2, "0")}`, orca_bot_id: `bot-${String(i + 5).padStart(2, "0")}` })),
+  ];
+  const r1 = await cache.ask({
+    api: API,
+    tenant: TENANT,
+    key: k.key,
+    computer: "example-host",
+    bots: [...base16, { name: "Zeta1", orca_bot_id: "bot-17" }],
+    fetchImpl: srv.fetchImpl,
+  });
+  assert.equal(r1.ok, true);
+  assert.equal(r1.sigVersion, 1);
+  assert.ok(r1.sent.bots.includes("Zeta1"));
+
+  const r2 = await cache.ask({
+    api: API,
+    tenant: TENANT,
+    key: k.key,
+    computer: "example-host",
+    bots: [...base16, { name: "Zeta2", orca_bot_id: "bot-17" }],
+    fetchImpl: srv.fetchImpl,
+  });
+  assert.equal(r2.ok, true);
+  assert.equal(r2.sigVersion, 1);
+  assert.ok(r2.sent.bots.includes("Zeta2"), "cache must miss when >16th bot changes the v1 deduplicated set");
+  assert.notEqual(r2.url, r1.url);
 });
 
 test("acceptUrl: enforces exact pinned origin, exact path, HTTPS, and strictly rejects query strings and fragments", async () => {
@@ -348,8 +403,24 @@ test("whoami parsing: v1 omitted fields stay backward-compatible; v2 orca_bot_id
   assert.equal(orcaBotIdOf(v2.granted[1]), "bot-beta");
   assert.equal(handbackEnabled(v2.granted[1]), false);
   assert.equal(orcaBotIdOf(v2.granted[2]), null, "malformed orca_bot_id dropped");
+  assert.equal(v2.granted[2].orca_bot_id_invalid, true, "malformed non-null orca_bot_id marked invalid instead of collapsing to legacy null");
+  assert.equal("orca_bot_id_invalid" in v1.granted[0], false, "omitted orca_bot_id stays legacy unbound");
   assert.equal(handbackEnabled(v2.granted[2]), false, "non-boolean handback fails closed to false");
   assert.equal(parseGranted([{ agent_id: AGENT_ALPHA, handback: "true" }])[0].handback, undefined);
+
+  // Non-null malformed orca_bot_id parsed through parseGranted NEVER falls back to legacy name matching in matchGrants
+  for (const badVal of ["../bad", "-leading-dash", "", "a".repeat(129), 12345, { id: "bot-alpha" }, true]) {
+    const parsed = parseGranted([{ agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude (Orca bot Alpha)", orca_bot_id: badVal }]);
+    assert.equal(parsed[0].orca_bot_id_invalid, true, `badVal=${JSON.stringify(badVal)}`);
+    assert.equal("orca_bot_id" in parsed[0], false);
+    const m = matchGrants(parsed, [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }], { keep: new Map([[AGENT_ALPHA, "bot-alpha"]]) });
+    assert.deepEqual(m.matched, [], `badVal=${JSON.stringify(badVal)} must never fall back to legacy matching`);
+    assert.deepEqual(m.unmatched.map((a) => a.agent_id), [AGENT_ALPHA]);
+  }
+  // Explicit null orca_bot_id still allows legacy matching
+  const explicitNull = parseGranted([{ agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "", orca_bot_id: null }]);
+  assert.equal("orca_bot_id_invalid" in explicitNull[0], false);
+  assert.equal(matchGrants(explicitNull, [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }]).matched.length, 1);
 
   assert.equal(v2.stopped.length, 3);
   assert.equal(v2.stopped[0].orca_bot_id, "bot-stopped-1");
@@ -431,16 +502,18 @@ test("matchGrants: non-null orca_bot_id matches strictly by bot.id, survives ren
   assert.deepEqual(boundWins.matched.map((m) => [m.agent.agent_id, m.bot.id]), [[AGENT_ALPHA, "bot-decoy"]]);
   assert.deepEqual(boundWins.ambiguous.map((x) => x.agent.agent_id), [AGENT_BETA]);
 
-  // Two bound agents claiming the same orca_bot_id: fail closed (both ambiguous)
+  // Two bound agents claiming the same orca_bot_id: fail closed (both ambiguous), AND a third legacy
+  // unbound agent with the same display name must NOT pick up the contested bot
   const doubleBound = matchGrants(
     [
-      { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "", orca_bot_id: "bot-alpha" },
-      { agent_id: AGENT_BETA, slug: "beta", name: "Beta", runtime: "", orca_bot_id: "bot-alpha" },
+      { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "", orca_bot_id: "bot-decoy" },
+      { agent_id: AGENT_BETA, slug: "beta", name: "Beta", runtime: "", orca_bot_id: "bot-decoy" },
+      { agent_id: AGENT_GAMMA, slug: "beta", name: "Beta", runtime: "", orca_bot_id: null },
     ],
     localBots,
   );
-  assert.deepEqual(doubleBound.matched, []);
-  assert.deepEqual(doubleBound.ambiguous.map((x) => x.agent.agent_id).sort(), [AGENT_ALPHA, AGENT_BETA]);
+  assert.deepEqual(doubleBound.matched, [], "legacy unbound grant cannot steal a contested bound bot");
+  assert.deepEqual(doubleBound.ambiguous.map((x) => x.agent.agent_id).sort(), [AGENT_ALPHA, AGENT_BETA, AGENT_GAMMA]);
 
   // withGrantedSeats wires bound renamed bot into in-memory seats and leaves missing bound bot unmatched
   const k = freshKey();
@@ -459,9 +532,9 @@ test("matchGrants: non-null orca_bot_id matches strictly by bot.id, survives ren
   );
 });
 
-// ── 4. lib/grant-watch.mjs: 5m continuous discovery, zero-network when unchanged, stopped-bot rename protection ──
+// ── 4. lib/grant-watch.mjs: 5m continuous discovery, reconciliation + onChange, zero-grant discovery, stopped-bot rename protection ──
 
-test("continuous discovery: 5m default interval, zero network calls when unchanged, opens v2 add_bots only on delta", async () => {
+test("continuous discovery: idle 5m polls make zero network calls; delta opens v2 add_bots, reconciles via whoami, and triggers onChange restart", async () => {
   assert.equal(DISCOVERY_INTERVAL_MS, 5 * 60_000);
 
   const k = freshKey();
@@ -492,6 +565,7 @@ test("continuous discovery: 5m default interval, zero network calls when unchang
   const slept = [];
   const logs = [];
   const discoveries = [];
+  let changedRes = null;
   const ac = new AbortController();
   let tick = 0;
 
@@ -500,49 +574,269 @@ test("continuous discovery: 5m default interval, zero network calls when unchang
     current,
     log: (l) => logs.push(l),
     signal: ac.signal,
+    firstMs: 100,
+    maxMs: 400,
     discoveryMs: 1234,
     onDiscovery: (answer, bots) => discoveries.push({ ok: answer.ok, sigVersion: answer.sigVersion, ids: bots.map((b) => b.id) }),
+    onChange: async (res) => { changedRes = res; },
     sleep: async (ms) => {
       slept.push(ms);
       tick++;
       if (tick === 1 || tick === 2) {
-        // Unchanged local bots (and paused bot stays paused): ZERO network calls
+        // Idle steady-state: unchanged local bots (paused bot ignored) -> ZERO network calls
+        assert.equal(srv.calls.length, doorCallsBefore);
+        assert.equal(srv.whoami.calls.length, whoamiCallsBefore);
       } else if (tick === 3) {
         // User adds a brand-new local bot: delta -> ONE v2 add_bots request
         localBots = [
           ...localBots,
           { id: "bot-beta", name: "Beta", agent: "codex", paused: false },
         ];
-      } else if (tick === 4 || tick === 5) {
-        // Unchanged again (still bot-beta): ZERO additional network calls
-      } else if (tick === 6) {
-        // User unpauses bot-paused: delta -> ONE v2 add_bots request with both ungranted bots
-        localBots = localBots.map((b) => (b.id === "bot-paused" ? { ...b, paused: false } : b));
-      } else if (tick === 7) {
-        ac.abort();
+      } else if (tick === 4) {
+        // Reconciling outstanding add_bots (not approved yet on first poll)
+      } else if (tick === 5) {
+        // Admin approves bot-beta on mupot -> next reconciliation poll invokes onChange
+        srv.whoami.grant(HOST_ID, {
+          agent_id: AGENT_BETA,
+          slug: "beta",
+          name: "Beta",
+          runtime: "codex",
+          orca_bot_id: "bot-beta",
+          handback: false,
+        });
       }
     },
   });
 
-  assert.ok(slept.every((ms) => ms === 1234), "discoveryMs interval is respected on every tick");
-  assert.equal(srv.whoami.calls.length, whoamiCallsBefore, "zero extra whoami calls during unchanged/delta discovery");
-  assert.equal(srv.calls.length - doorCallsBefore, 2, "exactly two add_bots calls (only on the two deltas)");
+  assert.deepEqual(slept, [1234, 1234, 1234, 100, 200], "5m discovery while idle, then grant poll backoff once add_bots is open");
+  assert.equal(srv.calls.length - doorCallsBefore, 1, "one add_bots call on delta");
   assert.equal(srv.calls[0].body.sig_version, 2);
   assert.deepEqual(srv.calls[0].body.bots, [{ name: "Beta", agent_id: null, orca_bot_id: "bot-beta" }]);
-  assert.equal(srv.calls[1].body.sig_version, 2);
-  assert.deepEqual(srv.calls[1].body.bots, [
-    { name: "Beta", agent_id: null, orca_bot_id: "bot-beta" },
-    { name: "PausedBot", agent_id: null, orca_bot_id: "bot-paused" },
-  ]);
-  assert.deepEqual(discoveries, [
-    { ok: true, sigVersion: 2, ids: ["bot-beta"] },
-    { ok: true, sigVersion: 2, ids: ["bot-beta", "bot-paused"] },
-  ]);
-  assert.equal(logs.length, 2);
-  for (const l of logs) {
-    assert.ok(!l.includes(k.x), "public key is never logged");
-    assert.ok(l.includes(`${API}/computers/approve/creq_`));
-  }
+  assert.deepEqual(discoveries, [{ ok: true, sigVersion: 2, ids: ["bot-beta"] }]);
+  assert.ok(changedRes, "onChange restart callback invoked once newly approved bot reconciles");
+  assert.deepEqual(changedRes.added.sort(), ["Alpha", "Beta"]);
+  assert.equal(srv.whoami.calls.length - whoamiCallsBefore, 2, "whoami polled only while add_bots approval was outstanding");
+  assert.equal(logs.length, 1);
+  assert.ok(!logs[0].includes(k.x), "public key is never logged");
+  assert.ok(logs[0].includes(`${API}/computers/approve/creq_`));
+});
+
+test("continuous discovery: stopped or expired outstanding add_bots returns to idle 5m local polling with zero network calls", async () => {
+  // Case A: admin stops the requested bot during reconciliation -> updates stopped snapshot, returns to idle 5m polling
+  const k1 = freshKey();
+  const cfg1 = makeConfig(k1.file);
+  const srv1 = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [k1.x]: HOST_ID }, allowAddBots: true });
+  srv1.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" });
+  let bots1 = [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }];
+  const deps1 = { config: cfg1, host: "example-host", fetchImpl: srv1.fetchImpl, listBots: async () => ({ ok: true, bots: bots1 }), approvals: createApprovalCache() };
+  const cur1 = await resolveGrantedSeats(deps1);
+
+  const slept1 = [];
+  const ac1 = new AbortController();
+  let t1 = 0;
+  let callsAfterStop = 0;
+  await watchGrants({
+    ...deps1,
+    current: cur1,
+    log: () => {},
+    signal: ac1.signal,
+    firstMs: 50,
+    maxMs: 200,
+    discoveryMs: 500,
+    onChange: async () => { throw new Error("unexpected onChange"); },
+    sleep: async (ms) => {
+      slept1.push(ms);
+      t1++;
+      if (t1 === 1) bots1 = [...bots1, { id: "bot-beta", name: "Beta", agent: "codex", paused: false }];
+      else if (t1 === 2) srv1.whoami.stop(HOST_ID, { agent_id: AGENT_BETA, stopped_at: "2026-12-20T00:00:00Z", orca_bot_id: "bot-beta" });
+      else if (t1 === 3) {
+        callsAfterStop = srv1.calls.length + srv1.whoami.calls.length;
+        // Rename the stopped bot locally: must NOT trigger a new ask
+        bots1 = bots1.map((b) => (b.id === "bot-beta" ? { ...b, name: "BetaRenamedAfterStop" } : b));
+      } else if (t1 === 5) ac1.abort();
+    },
+  });
+  assert.deepEqual(slept1, [500, 50, 500, 500, 500], "returns to 5m idle interval once stopped bot clears pending approval");
+  assert.equal(srv1.calls.length + srv1.whoami.calls.length, callsAfterStop, "zero network calls after stopped bot cleared and renamed");
+
+  // Case B: outstanding add_bots request expires -> returns to idle 5m local polling with zero network calls
+  let clock = Date.now();
+  const sec = () => Math.floor(clock / 1000);
+  const k2 = freshKey();
+  const cfg2 = makeConfig(k2.file);
+  const srv2 = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [k2.x]: HOST_ID }, allowAddBots: true, clock: sec, expiresInSec: 60 });
+  srv2.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" });
+  let bots2 = [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }];
+  const deps2 = { config: cfg2, host: "example-host", fetchImpl: srv2.fetchImpl, listBots: async () => ({ ok: true, bots: bots2 }), approvals: createApprovalCache({ now: () => clock }) };
+  const cur2 = await resolveGrantedSeats(deps2);
+
+  const slept2 = [];
+  const ac2 = new AbortController();
+  let t2 = 0;
+  let callsAfterExpire = 0;
+  await watchGrants({
+    ...deps2,
+    current: cur2,
+    log: () => {},
+    signal: ac2.signal,
+    now: () => clock,
+    firstMs: 50,
+    maxMs: 200,
+    discoveryMs: 500,
+    onChange: async () => { throw new Error("unexpected onChange"); },
+    sleep: async (ms) => {
+      slept2.push(ms);
+      t2++;
+      if (t2 === 1) bots2 = [...bots2, { id: "bot-beta", name: "Beta", agent: "codex", paused: false }];
+      else if (t2 === 2) {
+        clock += 120_000; // advance past 60s expiry
+      } else if (t2 === 3) {
+        callsAfterExpire = srv2.calls.length + srv2.whoami.calls.length;
+      } else if (t2 === 5) ac2.abort();
+    },
+  });
+  assert.deepEqual(slept2, [500, 50, 500, 500, 500], "returns to 5m idle interval once approval expires");
+  assert.equal(srv2.calls.length + srv2.whoami.calls.length, callsAfterExpire, "zero network calls while idle after expiry");
+});
+
+test("zero-grant enrolled host: discovers newly created local bot alongside first-grant wait and reconciles onChange", async () => {
+  const k = freshKey();
+  const cfg = makeConfig(k.file);
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [k.x]: HOST_ID }, allowAddBots: true });
+
+  // Enrolled host with zero grants and initially zero local bots
+  let localBots = [];
+  const deps = { config: cfg, host: "example-host", fetchImpl: srv.fetchImpl, listBots: async () => ({ ok: true, bots: localBots }), approvals: createApprovalCache() };
+  const current = await resolveGrantedSeats(deps);
+  assert.equal(current.state, "approved");
+  assert.deepEqual(current.granted, []);
+
+  let changedRes = null;
+  const discoveries = [];
+  let tick = 0;
+  await watchGrants({
+    ...deps,
+    current,
+    log: () => {},
+    firstMs: 50,
+    maxMs: 200,
+    discoveryMs: 500,
+    onDiscovery: (answer, bots) => discoveries.push({ ok: answer.ok, sigVersion: answer.sigVersion, ids: bots.map((b) => b.id) }),
+    onChange: async (res) => { changedRes = res; },
+    sleep: async () => {
+      tick++;
+      if (tick === 1) {
+        // User creates their first local bot on the already-enrolled zero-grant host
+        localBots = [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }];
+      } else if (tick === 2) {
+        // Admin approves the newly discovered bot
+        srv.whoami.grant(HOST_ID, {
+          agent_id: AGENT_ALPHA,
+          slug: "alpha",
+          name: "Alpha",
+          runtime: "claude",
+          orca_bot_id: "bot-alpha",
+          handback: false,
+        });
+      }
+    },
+  });
+
+  assert.equal(srv.calls.length, 1, "opened add_bots v2 request for new local bot on zero-grant enrolled host");
+  assert.equal(srv.calls[0].body.sig_version, 2);
+  assert.deepEqual(srv.calls[0].body.bots, [{ name: "Alpha", agent_id: null, orca_bot_id: "bot-alpha" }]);
+  assert.deepEqual(discoveries, [{ ok: true, sigVersion: 2, ids: ["bot-alpha"] }]);
+  assert.ok(changedRes, "reconciled newly granted bot and invoked onChange");
+  assert.deepEqual(changedRes.added, ["Alpha"]);
+});
+
+test("grant-reload: watchGrantReload sends v2 orca_bot_id bot specs and honors stopped[].orca_bot_id on local rename", async () => {
+  const fileConfig = { fleets: [{ managed_by: MANAGED_BY, host: "example-host", seats: [] }] };
+  const served = new Map();
+  const bots = {
+    ok: true,
+    bots: [
+      { id: "bot-stopped", name: "RenamedStoppedBot", agent: "claude", paused: false },
+      { id: "bot-open", name: "OpenBot", agent: "codex", paused: false },
+    ],
+  };
+  const filtered = unwokenBots({
+    fileConfig,
+    host: "example-host",
+    bots,
+    served,
+    granted: [],
+    stopped: [{ agent_id: AGENT_BETA, stopped_at: "2026-12-20T00:00:00Z", orca_bot_id: "bot-stopped" }],
+  });
+  assert.deepEqual(filtered.map((b) => b.id), ["bot-open"], "stopped bot excluded by orca_bot_id even after rename");
+
+  const asked = [];
+  const ac = new AbortController();
+  let pass = 0;
+  const service = { servedAgents: () => new Map(), reloadSeats: async () => ({ added: [], removed: [], skipped: [], restart: false }) };
+  await watchGrantReload({
+    fileConfig,
+    host: "example-host",
+    service,
+    log: () => {},
+    signal: ac.signal,
+    sleep: async () => {},
+    resolve: async () => {
+      if (++pass === 2) ac.abort();
+      return {
+        state: "approved",
+        hostAgentId: HOST_ID,
+        granted: [],
+        stopped: [{ agent_id: AGENT_BETA, stopped_at: "2026-12-20T00:00:00Z", orca_bot_id: "bot-stopped" }],
+        bots,
+      };
+    },
+    askDoor: async (specs) => {
+      asked.push(specs);
+      return { ok: true, url: `${API}/computers/approve/creq_0123456789abcdef0123456789abcdef`, code: "AAAA-BBBB" };
+    },
+  });
+  assert.deepEqual(asked, [[{ name: "OpenBot", orca_bot_id: "bot-open" }]]);
+});
+
+test("doctor and init: include orca_bot_id in unmatched diagnostic output when present", async () => {
+  const home = tmp();
+  const dir = path.join(home, ".config/orca-seatlink");
+  fs.mkdirSync(dir, { recursive: true });
+  const kf = path.join(dir, "host-key.jwk");
+  const x = createHostKey(kf);
+  fs.writeFileSync(path.join(dir, "fleets.json"), JSON.stringify(makeConfig(kf)), { mode: 0o600 });
+
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [x]: HOST_ID } });
+  srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-missing-99" });
+  const run = async (cmd, args) => {
+    if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: [{ id: "bot-other", name: "Alpha", agent: "claude", paused: false }] } }), stderr: "" };
+    if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
+    if (args.join(" ").startsWith("--user show -p LoadState")) return { ok: true, code: 0, stdout: "not-found\n", stderr: "" };
+    return { ok: true, code: 0, stdout: "", stderr: "" };
+  };
+  const deps = {
+    home,
+    env: { HOME: home },
+    siblingConfig: "/nonexistent/seatlink-test/fleets.json",
+    platform: "linux",
+    uid: process.getuid(),
+    hostName: "example-host",
+    orcaCli: "/usr/bin/orca",
+    node: "/usr/bin/node",
+    pluginDir: path.join(import.meta.dirname, ".."),
+    stateDir: path.join(home, "state"),
+    run,
+    fetchImpl: srv.fetchImpl,
+  };
+
+  const doctorIo = makeTestIo();
+  assert.equal(await cliMain(["doctor"], { io: doctorIo, ...deps }), 1);
+  assert.match(doctorIo.text(), /no Orca bot here has id "bot-missing-99"/);
+
+  const initIo = makeTestIo(["", "", "y"]);
+  assert.equal(await cliMain(["init", "--no-service"], { io: initIo, ...deps }), 0);
+  assert.match(initIo.text(), /no Orca bot here has id "bot-missing-99"/);
 });
 
 test("stopped-bot rename protection: renaming a stopped local bot (by orca_bot_id or config agent_id) never triggers add_bots", async () => {
