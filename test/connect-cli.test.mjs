@@ -12,7 +12,7 @@ import { createHostKey, publicKeyX } from "../lib/setup/hostkey.mjs";
 import { computerCode } from "../lib/approval-link.mjs";
 import { MANAGED_BY } from "../lib/grant-seats.mjs";
 import { currentBootId, inspectServeLock, processStartTime } from "../lib/serve-lock.mjs";
-import { preparePairing } from "../lib/setup/connect.mjs";
+import { preparePairing, unapprovedLocalBots } from "../lib/setup/connect.mjs";
 import { approvalServer } from "./fixtures/approval-server.mjs";
 
 const API = "https://pot.example";
@@ -826,4 +826,231 @@ test("preparePairing guards non-string url/tenant and inspectServeLock guards co
     assert.equal(expired.held, false, `stale corrupt ${raw} expires as unreadable lock`);
     assert.equal(expired.deadReason, "unreadable lock");
   }
+});
+
+// ── 8. Concurrent opt-out during approval wait, disabledAgentIds filter, --plugin >16 guidance ──
+
+test("connect re-reads config from disk after approval wait: preserves concurrent enabled:false opt-out and fails closed on corrupt or repointed config", async () => {
+  // Case A: seat explicitly saved as enabled:false + non-managed fleet added on disk DURING approval wait
+  {
+    const home = tmp();
+    const srv = approvalServer({ tenant: TENANT, publicOrigin: API, allowAddBots: true });
+    const { fetchImpl, ticketCalls } = makeServerFetch(srv);
+    const twoBots = [
+      { id: "bot-alpha", name: "Alpha", agent: "claude", paused: false },
+      { id: "bot-beta", name: "Beta", agent: "codex", paused: false },
+    ];
+    const run = fakeRun({
+      bots: twoBots,
+      extra: { _unitFile: path.join(home, ".config/systemd/user/mupot-seatlink.service") },
+    });
+
+    let polls = 0;
+    const io = makeTestIo();
+    const code = await cliMain(["connect", "--url", API, "--tenant", TENANT, "--no-open"], {
+      io,
+      ...makeDeps(home, {
+        run,
+        fetchImpl,
+        sleep: async () => {
+          polls++;
+          if (polls === 1) {
+            const x = publicKeyX(keyFile(home));
+            srv.register(x, HOST_ID);
+            srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha", handback: false });
+            srv.whoami.grant(HOST_ID, { agent_id: AGENT_BETA, slug: "beta", name: "Beta", runtime: "codex", orca_bot_id: "bot-beta", handback: false });
+            // Simulate concurrent user edit on disk during the approval wait:
+            // opt out of Beta (`enabled: false`) and add a separate manual fleet.
+            fs.mkdirSync(path.dirname(cfgFile(home)), { recursive: true });
+            fs.writeFileSync(
+              cfgFile(home),
+              JSON.stringify({
+                config_version: 1,
+                serve: "headless",
+                serve_lock: true,
+                mupot_api_url: API,
+                mupot_tenant: TENANT,
+                fleets: [
+                  {
+                    name: "manual-fleet",
+                    host: "other-host",
+                    mode: "observe",
+                    transport: "channel",
+                    seats: [],
+                  },
+                  {
+                    name: "seatlink-example-host",
+                    managed_by: MANAGED_BY,
+                    host: "example-host",
+                    mode: "live",
+                    transport: "channel",
+                    auth_mode: "oauth-harness",
+                    host_key_file: keyFile(home),
+                    seats: [
+                      { seat: "beta", harness: "codex", mupot_agent_id: AGENT_BETA, delivery_kind: "bot", bot_id: "bot-beta", bot_name: "Beta", enabled: false },
+                    ],
+                  },
+                ],
+              }),
+              { mode: 0o600 },
+            );
+          }
+        },
+      }),
+    });
+
+    assert.equal(code, 0, io.text());
+    const saved = JSON.parse(fs.readFileSync(cfgFile(home), "utf8"));
+    assert.equal(saved.fleets.some((f) => f.name === "manual-fleet"), true, "concurrent non-managed fleet preserved");
+    const managed = saved.fleets.find((f) => f.managed_by === MANAGED_BY);
+    const alphaSeat = managed.seats.find((s) => s.bot_id === "bot-alpha");
+    const betaSeat = managed.seats.find((s) => s.bot_id === "bot-beta");
+    assert.equal(alphaSeat?.enabled, true);
+    assert.equal(betaSeat?.enabled, false, "concurrently disabled seat must remain enabled: false");
+    assert.deepEqual(ticketCalls[0].agents, [AGENT_ALPHA], "concurrently disabled seat excluded from ticket/activation");
+  }
+
+  // Case B: config file becomes corrupt/unparseable during approval wait -> fails closed without overwriting
+  {
+    const home = tmp();
+    const srv = approvalServer({ tenant: TENANT, publicOrigin: API, allowAddBots: true });
+    const { fetchImpl } = makeServerFetch(srv);
+    const corruptText = "{ broken json written during approval wait";
+    const io = makeTestIo();
+    let polls = 0;
+    const code = await cliMain(["connect", "--url", API, "--tenant", TENANT, "--no-open"], {
+      io,
+      ...makeDeps(home, {
+        fetchImpl,
+        sleep: async () => {
+          polls++;
+          if (polls === 1) {
+            const x = publicKeyX(keyFile(home));
+            srv.register(x, HOST_ID);
+            srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" });
+            fs.mkdirSync(path.dirname(cfgFile(home)), { recursive: true });
+            fs.writeFileSync(cfgFile(home), corruptText, { mode: 0o600 });
+          }
+        },
+      }),
+    });
+    assert.equal(code, 1);
+    assert.match(io.text(), /cannot be read/);
+    assert.equal(fs.readFileSync(cfgFile(home), "utf8"), corruptText, "corrupt on-disk config must never be overwritten");
+  }
+
+  // Case C: config file switched to a different pot during approval wait -> fails closed without overwriting
+  {
+    const home = tmp();
+    const srv = approvalServer({ tenant: TENANT, publicOrigin: API, allowAddBots: true });
+    const { fetchImpl } = makeServerFetch(srv);
+    const repointed = JSON.stringify({
+      config_version: 1,
+      serve: "headless",
+      serve_lock: true,
+      mupot_api_url: "https://other.example",
+      mupot_tenant: "other-tenant",
+      fleets: [],
+    });
+    const io = makeTestIo();
+    let polls = 0;
+    const code = await cliMain(["connect", "--url", API, "--tenant", TENANT, "--no-open"], {
+      io,
+      ...makeDeps(home, {
+        fetchImpl,
+        sleep: async () => {
+          polls++;
+          if (polls === 1) {
+            const x = publicKeyX(keyFile(home));
+            srv.register(x, HOST_ID);
+            srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" });
+            fs.mkdirSync(path.dirname(cfgFile(home)), { recursive: true });
+            fs.writeFileSync(cfgFile(home), repointed, { mode: 0o600 });
+          }
+        },
+      }),
+    });
+    assert.equal(code, 1);
+    assert.match(io.text(), /changed to https:\/\/other\.example/);
+    assert.equal(fs.readFileSync(cfgFile(home), "utf8"), repointed, "repointed on-disk config must never be overwritten");
+  }
+});
+
+test("unapprovedLocalBots excludes locally disabled seats matched by disabledAgentIds (bound and legacy)", () => {
+  const AGENT_GAMMA = "aaaaaaaa-0000-4000-8000-000000000003";
+  const oldConfig = {
+    fleets: [{
+      name: "seatlink-example-host",
+      managed_by: MANAGED_BY,
+      host: "example-host",
+      seats: [
+        // Disabled by mupot_agent_id without bot_id (bound grant carries orca_bot_id: "bot-beta")
+        { seat: "beta", mupot_agent_id: AGENT_BETA, enabled: false },
+        // Disabled by mupot_agent_id without bot_id (legacy unbound grant matches by name "Gamma")
+        { seat: "gamma", mupot_agent_id: AGENT_GAMMA, enabled: false },
+      ],
+    }],
+  };
+  const listedBots = [
+    { id: "bot-alpha", name: "Alpha", agent: "claude", paused: false },
+    { id: "bot-beta", name: "Beta", agent: "codex", paused: false },
+    { id: "bot-gamma", name: "Gamma", agent: "claude", paused: false },
+    { id: "bot-delta", name: "Delta", agent: "codex", paused: false },
+  ];
+  const lookup = {
+    ok: true,
+    hostAgentId: HOST_ID,
+    granted: [
+      { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" },
+      { agent_id: AGENT_BETA, slug: "beta", name: "Beta", runtime: "codex", orca_bot_id: "bot-beta" },
+      { agent_id: AGENT_GAMMA, slug: "gamma", name: "Gamma", runtime: "" },
+    ],
+    stopped: [],
+  };
+  const pending = unapprovedLocalBots({ lookup, listedBots, oldConfig, host: "example-host" });
+  assert.deepEqual(pending.map((b) => b.id), ["bot-delta"], "disabled seats by agent_id are not re-requested as unapproved");
+});
+
+test("connect --plugin with > 16 unapproved bots tells the user to rerun Connect instead of promising automatic discovery", async () => {
+  const home = tmp();
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, allowAddBots: true });
+  const { fetchImpl } = makeServerFetch(srv);
+
+  const seventeenBots = Array.from({ length: 17 }, (_, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return { id: `bot-id-${n}`, name: `Bot${n}`, agent: "claude", paused: false };
+  });
+  const run = fakeRun({ bots: seventeenBots, serviceRunning: false });
+
+  let polls = 0;
+  const io = makeTestIo();
+  const code = await cliMain(["connect", "--url", API, "--tenant", TENANT, "--plugin", "--no-open"], {
+    io,
+    ...makeDeps(home, {
+      run,
+      fetchImpl,
+      sleep: async () => {
+        polls++;
+        if (polls === 1) {
+          const x = publicKeyX(keyFile(home));
+          srv.register(x, HOST_ID);
+          for (let i = 0; i < 16; i++) {
+            const n = String(i + 1).padStart(2, "0");
+            srv.whoami.grant(HOST_ID, {
+              agent_id: `aaaaaaaa-0000-4000-8000-0000000000${n}`,
+              slug: `bot${n}`,
+              name: `Bot${n}`,
+              runtime: "claude",
+              orca_bot_id: `bot-id-${n}`,
+              handback: false,
+            });
+          }
+        }
+      },
+    }),
+  });
+
+  assert.equal(code, 0, io.text());
+  assert.match(io.text(), /Run `seatlink connect --plugin` again to approve the rest/);
+  assert.doesNotMatch(io.text(), /will be discovered automatically/, "plugin mode must not promise automatic headless discovery");
 });

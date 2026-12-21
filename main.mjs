@@ -41,7 +41,7 @@ const REALM = (globalThis[Symbol.for("mupot-seatlink.activation")] ??= { current
 let mine = null;
 
 function makeActivation(log) {
-  const act = { id: crypto.randomUUID(), service: null, guard: null, idleReason: "starting", retiring: null, chained: null, lostDrain: null };
+  const act = { id: crypto.randomUUID(), service: null, guard: null, idleReason: "starting", retiring: null, chained: null, lostDrain: null, reloadDrain: null };
   act.retire = () => {
     if (act.retiring) return act.retiring;
     const early = act.service;
@@ -52,11 +52,12 @@ function makeActivation(log) {
       // the activations ahead of it (start() then sees `retiring` and does not start). Otherwise a
       // successor could try the lock while a predecessor still holds it, and refuse for good.
       await act.chained?.catch(() => {});
+      await act.reloadDrain?.catch(() => {});
       const s = early ?? act.service;
       act.service = null;
       // Stop seats (no new sends) and drain in-flight ones, still holding the lock. That includes a
-      // drain the loss handler started: a lock check that failed transiently does not end the sends.
-      await Promise.allSettled([s?.stop(), act.lostDrain]);
+      // drain the loss handler or an in-flight reloadInPlace started.
+      await Promise.allSettled([s?.stop(), act.lostDrain, act.reloadDrain]);
       act.guard?.stop(); // then release the lock
       act.guard = null;
       if (REALM.current === act) REALM.current = null;
@@ -179,6 +180,7 @@ export default async function activate(ctx, overrides = null) {
   // Safely reload/start this activation's in-process service after persisting plugin config.
   const reloadInPlace = (nextConfig) => {
     const prevTail = REALM.tail ?? Promise.resolve();
+    const prevReload = act.reloadDrain;
     const job = prevTail
       .catch(() => {})
       .then(async () => {
@@ -188,11 +190,15 @@ export default async function activate(ctx, overrides = null) {
         const existing = act.service;
         act.service = null;
         await Promise.allSettled([existing?.stop(), act.lostDrain]);
+        if (act.retiring || REALM.current !== act) {
+          return { started: false, reason: act.idleReason ?? "deactivated" };
+        }
         act.guard?.stop();
         act.guard = null;
         start(act, nextConfig, log, overrides);
         return { started: Boolean(act.service), reason: act.idleReason };
       });
+    act.reloadDrain = Promise.allSettled([prevReload, job]);
     REALM.tail = job.catch(() => {});
     return job;
   };

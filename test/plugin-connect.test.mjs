@@ -330,3 +330,57 @@ test("main.mjs connect: surfaces addBotsNote on 409 already_enrolled and guards 
   assert.equal(bad.reason, "bad_address");
   await main.deactivate();
 });
+
+test("main.mjs reloadInPlace drain: deactivate()/retire() awaits in-flight reload stop() before releasing serve.lock", async () => {
+  writeConfig({ serve: undefined, serve_lock: true });
+  const kf = path.join(home, ".config/orca-seatlink/host-key.jwk");
+  if (!fs.existsSync(kf)) createHostKey(kf);
+  const x = publicKeyX(kf);
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [x]: HOST_ID } });
+  srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha", handback: false });
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith("/api/fleet/events/ticket")) {
+      const b = JSON.parse(init.body);
+      return jsonResp(200, { ok: true, ticket: "tk-test", agents: b.agents, refused: [] });
+    }
+    return srv.fetchImpl(url, init);
+  };
+
+  const { commands } = await activateWith({ run: fakeBotRun(), fetchImpl });
+  assert.equal(fs.existsSync(SERVE_LOCK_FILE), true, "initial activation holds serve.lock");
+
+  const REALM = globalThis[Symbol.for("mupot-seatlink.activation")];
+  const act = REALM.current;
+  assert.ok(act?.service, "initial activation is serving");
+
+  // Hold the existing service's stop() open to simulate an in-flight send draining during reload.
+  let stopEntered;
+  const enteredPromise = new Promise((r) => { stopEntered = r; });
+  let releaseStop;
+  const stopGate = new Promise((r) => { releaseStop = r; });
+  const realStop = act.service.stop.bind(act.service);
+  act.service.stop = async () => {
+    stopEntered();
+    await stopGate;
+    return realStop();
+  };
+
+  // Start connect() which persists config and enters reloadInPlace() -> awaits act.service.stop().
+  const connectPromise = commands.connect({ url: API, tenant: TENANT });
+  await enteredPromise;
+
+  // Now deactivate() while reloadInPlace's stop() is still draining.
+  let deactSettled = false;
+  const deactPromise = main.deactivate().then(() => { deactSettled = true; });
+  await new Promise((r) => setTimeout(r, 40));
+
+  assert.equal(deactSettled, false, "deactivate() must wait for in-flight reload stop() drain");
+  assert.equal(fs.existsSync(SERVE_LOCK_FILE), true, "serve.lock must remain held until reload stop() drain completes");
+
+  // Finish the drain -> both deactivate() and connect() settle cleanly, and serve.lock is released.
+  releaseStop();
+  const [connectRes] = await Promise.all([connectPromise, deactPromise]);
+  assert.equal(deactSettled, true);
+  assert.equal(connectRes.serving, false, "retired activation must not restart after reload drain");
+  assert.equal(fs.existsSync(SERVE_LOCK_FILE), false, "serve.lock released only after reload drain finished");
+});
