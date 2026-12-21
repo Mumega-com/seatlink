@@ -32,12 +32,25 @@ const writeConfig = (c) => fs.writeFileSync(configFile, JSON.stringify({ fleets:
 const jsonResp = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 
 const fakeBotRun = (bots = [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }]) =>
-  async (_cmd, args) => {
+  async (cmd, args) => {
     if (args[0] === "bot" && args[1] === "list") {
       return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots } }), stderr: "" };
     }
+    if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
     return { ok: true, code: 0, stdout: "", stderr: "" };
   };
+
+const fakeOrca = {
+  listTerminals: async () => [],
+  sendPrompt: async () => ({ accepted: true }),
+  isIdle: async () => true,
+  send: async () => ({ ok: true }),
+};
+class FakeWs {
+  addEventListener() {}
+  send() {}
+  close() {}
+}
 
 async function activateWith(overrides = {}) {
   const commands = {};
@@ -58,6 +71,8 @@ async function activateWith(overrides = {}) {
       platform: "linux",
       orcaCli: "/usr/bin/orca",
       nodeVersion: "v22.14.0",
+      orca: fakeOrca,
+      WebSocketImpl: FakeWs,
       ...overrides,
     },
   );
@@ -208,7 +223,110 @@ test("main.mjs connect: already approved computer reports honest handback status
   const r2 = await a2.commands.connect();
   assert.equal(r2.ok, true);
   assert.equal(r2.status, "approved");
+  assert.equal(r2.mode, "headless");
+  assert.equal(r2.serving, false, "headless mode stays idle in plugin");
   assert.equal(r2.handback, "on");
   assert.match(a2.notes.at(-1).body, /Task handback: on/);
+  assert.match(a2.notes.at(-1).body, /background service/);
+  await main.deactivate();
+});
+
+test("main.mjs connect (fresh plugin install): pending never claims connected; once approved persists fleets.json and activates in-process serving", async () => {
+  // Fresh install: remove fleets.json and host-key.jwk completely.
+  if (fs.existsSync(configFile)) fs.unlinkSync(configFile);
+  const kf = path.join(home, ".config/orca-seatlink/host-key.jwk");
+  if (fs.existsSync(kf)) fs.unlinkSync(kf);
+
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, allowAddBots: true });
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith("/api/fleet/events/ticket")) {
+      const b = JSON.parse(init.body);
+      return jsonResp(200, { ok: true, ticket: "tk-test", agents: b.agents, refused: [] });
+    }
+    return srv.fetchImpl(url, init);
+  };
+  const opened = [];
+  const { commands, notes } = await activateWith({
+    run: fakeBotRun(),
+    fetchImpl,
+    openBrowser: async (url) => { opened.push(url); return { ok: true }; },
+  });
+
+  // Step 1: Not yet approved -> pending, NOT saved, NOT serving, explicit instruction to run Connect again
+  const pendingRes = await commands.connect({ url: API, tenant: TENANT });
+  assert.equal(pendingRes.ok, true);
+  assert.equal(pendingRes.status, "pending");
+  assert.equal(pendingRes.saved, false);
+  assert.equal(pendingRes.serving, false);
+  assert.equal(opened.length, 1);
+  assert.equal(fs.existsSync(configFile), false, "pending connect does not persist unapproved config");
+  assert.match(notes.at(-1).body, /Approval is pending/);
+  assert.match(notes.at(-1).body, /run "Mupot Seatlink: Connect this computer" again/);
+  assert.deepEqual(await commands.status(), [], "plugin is not falsely serving while pending");
+
+  // Step 2: Approve in mupot, then run Connect again -> persists plugin config and starts serving immediately!
+  const x = publicKeyX(kf);
+  srv.register(x, HOST_ID);
+  srv.whoami.grant(HOST_ID, {
+    agent_id: AGENT_ALPHA,
+    slug: "alpha",
+    name: "Alpha",
+    runtime: "claude",
+    orca_bot_id: "bot-alpha",
+    handback: false,
+  });
+
+  const approvedRes = await commands.connect({ url: API, tenant: TENANT });
+  assert.equal(approvedRes.ok, true);
+  assert.equal(approvedRes.status, "approved");
+  assert.equal(approvedRes.mode, "plugin");
+  assert.equal(approvedRes.saved, true);
+  assert.equal(approvedRes.serving, true);
+  assert.deepEqual(approvedRes.seats, ["Alpha"]);
+  assert.equal(approvedRes.handback, "off");
+
+  // Persisted fleets.json has no serve: "headless", has serve_lock: true, and maps Alpha
+  assert.equal(fs.existsSync(configFile), true);
+  const savedCfg = JSON.parse(fs.readFileSync(configFile, "utf8"));
+  assert.equal(savedCfg.serve, undefined, "plugin mode omits serve: headless");
+  assert.equal(savedCfg.serve_lock, true);
+  assert.equal(savedCfg.fleets[0].host_agent_id, HOST_ID);
+  assert.deepEqual(savedCfg.fleets[0].seats.map((s) => [s.bot_id, s.mupot_agent_id, s.enabled]), [["bot-alpha", AGENT_ALPHA, true]]);
+
+  // Plugin service is now actively serving Alpha and holds serve.lock as orca-plugin
+  const rows = await commands.status();
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].seat, "alpha");
+  const lockBody = JSON.parse(fs.readFileSync(SERVE_LOCK_FILE, "utf8"));
+  assert.equal(lockBody.role, "orca-plugin");
+
+  await main.deactivate();
+  assert.equal(fs.existsSync(SERVE_LOCK_FILE), false);
+});
+
+test("main.mjs connect: surfaces addBotsNote on 409 already_enrolled and guards non-string opts without throwing", async () => {
+  writeConfig({ serve: "headless" });
+  const kf = path.join(home, ".config/orca-seatlink/host-key.jwk");
+  if (!fs.existsSync(kf)) createHostKey(kf);
+  const x = publicKeyX(kf);
+  // Older pot with allowAddBots: false returns 409 already_enrolled for extra local bot Beta
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [x]: HOST_ID }, allowAddBots: false });
+  srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha", handback: false });
+
+  const twoBots = [
+    { id: "bot-alpha", name: "Alpha", agent: "claude", paused: false },
+    { id: "bot-beta", name: "Beta", agent: "codex", paused: false },
+  ];
+  const { commands, notes } = await activateWith({ run: fakeBotRun(twoBots), fetchImpl: srv.fetchImpl });
+
+  const res = await commands.connect();
+  assert.equal(res.ok, true);
+  assert.match(res.addBotsNote ?? "", /409 already_enrolled/);
+  assert.match(notes.at(-1).body, /409 already_enrolled/);
+
+  // Non-string opts.url / opts.tenant fail cleanly instead of throwing TypeError
+  const bad = await commands.connect({ url: 42, tenant: null });
+  assert.equal(bad.ok, false);
+  assert.equal(bad.reason, "bad_address");
   await main.deactivate();
 });

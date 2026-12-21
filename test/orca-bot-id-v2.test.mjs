@@ -1149,3 +1149,54 @@ test("P2-c: watchGrants discovery batch > MAX_BOTS (16) only advances seen basel
   assert.ok(changedRes, "approved overflow bot reconciled and triggered onChange");
   assert.ok(changedRes.added.includes("BotNew17"));
 });
+
+test("watchGrants includePending prioritization: keeps existing pending bots ahead of alphabetically-earlier overflow bots when capping to MAX_BOTS", async () => {
+  const k = freshKey();
+  const cfg = makeConfig(k.file);
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [k.x]: HOST_ID }, allowAddBots: true });
+  srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" });
+
+  // 10 Zeta bots arrive first -> become pendingApproval (10 < 16).
+  const zetas = Array.from({ length: 10 }, (_, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return { id: `bot-zeta-${n}`, name: `Zeta${n}`, agent: "codex", paused: false };
+  });
+  // Then 10 alphabetically-earlier Aaa bots arrive while Zetas are still pending (total 20 > 16).
+  const aaas = Array.from({ length: 10 }, (_, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return { id: `bot-aaa-${n}`, name: `Aaa${n}`, agent: "codex", paused: false };
+  });
+
+  let localBots = [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }];
+  const deps = { config: cfg, host: "example-host", fetchImpl: srv.fetchImpl, listBots: async () => ({ ok: true, bots: localBots }), approvals: createApprovalCache() };
+  const current = await resolveGrantedSeats(deps);
+
+  const ac = new AbortController();
+  let tick = 0;
+  await watchGrants({
+    ...deps,
+    current,
+    log: () => {},
+    signal: ac.signal,
+    firstMs: 50,
+    maxMs: 200,
+    discoveryMs: 500,
+    onChange: async () => {},
+    sleep: async () => {
+      tick++;
+      if (tick === 1) localBots = [...localBots, ...zetas];
+      else if (tick === 2) localBots = [...localBots, ...aaas];
+      else if (tick === 3) ac.abort();
+    },
+  });
+
+  assert.equal(srv.calls.length, 2);
+  assert.equal(srv.calls[0].body.bots.length, 10);
+  const batch2Ids = srv.calls[1].body.bots.map((b) => b.orca_bot_id);
+  assert.equal(batch2Ids.length, 16);
+  for (const z of zetas) {
+    assert.ok(batch2Ids.includes(z.id), `pending bot ${z.id} must stay prioritized ahead of alphabetically-earlier overflow`);
+  }
+  const aaaCount = batch2Ids.filter((id) => id.startsWith("bot-aaa-")).length;
+  assert.equal(aaaCount, 6, "only the 6 remaining slots under MAX_BOTS are filled from overflow bots");
+});

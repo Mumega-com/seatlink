@@ -11,7 +11,8 @@ import { makeTestIo } from "../lib/setup/io.mjs";
 import { createHostKey, publicKeyX } from "../lib/setup/hostkey.mjs";
 import { computerCode } from "../lib/approval-link.mjs";
 import { MANAGED_BY } from "../lib/grant-seats.mjs";
-import { currentBootId, processStartTime } from "../lib/serve-lock.mjs";
+import { currentBootId, inspectServeLock, processStartTime } from "../lib/serve-lock.mjs";
+import { preparePairing } from "../lib/setup/connect.mjs";
 import { approvalServer } from "./fixtures/approval-server.mjs";
 
 const API = "https://pot.example";
@@ -600,4 +601,229 @@ test("connect add_bots: requests only non-paused bots absent from whoami.granted
   const out = JSON.parse(io.text());
   assert.equal(out.approval.sig_version, 1);
   assert.equal(out.approval.status, "pending");
+});
+
+// ── 7. Round-2 regressions: disabled seats, --plugin fail-closed blockers, >16 batch wait, guards ──
+
+test("connect preserves locally disabled seats (enabled: false) and excludes them from activation and ticket claims", async () => {
+  const home = tmp();
+  fs.mkdirSync(path.dirname(keyFile(home)), { recursive: true });
+  const x = createHostKey(keyFile(home));
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [x]: HOST_ID } });
+  srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha", handback: false });
+  srv.whoami.grant(HOST_ID, { agent_id: AGENT_BETA, slug: "beta", name: "Beta", runtime: "codex", orca_bot_id: "bot-beta", handback: false });
+  const { fetchImpl, ticketCalls } = makeServerFetch(srv);
+
+  const existing = {
+    config_version: 1,
+    serve: "headless",
+    serve_lock: true,
+    mupot_api_url: API,
+    mupot_tenant: TENANT,
+    fleets: [{
+      name: "seatlink-example-host",
+      managed_by: MANAGED_BY,
+      host: "example-host",
+      mode: "live",
+      transport: "channel",
+      auth_mode: "oauth-harness",
+      host_agent_id: HOST_ID,
+      host_key_file: keyFile(home),
+      seats: [
+        { seat: "alpha", harness: "claude", mupot_agent_id: AGENT_ALPHA, delivery_kind: "bot", bot_id: "bot-alpha", bot_name: "Alpha", enabled: true },
+        { seat: "beta", harness: "codex", mupot_agent_id: AGENT_BETA, delivery_kind: "bot", bot_id: "bot-beta", bot_name: "Beta", enabled: false },
+      ],
+    }],
+  };
+  fs.writeFileSync(cfgFile(home), JSON.stringify(existing, null, 2), { mode: 0o600 });
+
+  const localBots = [
+    { id: "bot-alpha", name: "Alpha", agent: "claude", paused: false },
+    { id: "bot-beta", name: "Beta", agent: "codex", paused: false },
+  ];
+  const run = fakeRun({
+    bots: localBots,
+    extra: { _unitFile: path.join(home, ".config/systemd/user/mupot-seatlink.service") },
+  });
+  const io = makeTestIo();
+  const code = await cliMain(["connect", "--url", API, "--tenant", TENANT], {
+    io,
+    ...makeDeps(home, { run, fetchImpl }),
+  });
+  assert.equal(code, 0, io.text());
+
+  const saved = JSON.parse(fs.readFileSync(cfgFile(home), "utf8"));
+  const seats = saved.fleets[0].seats;
+  const alphaSeat = seats.find((s) => s.bot_id === "bot-alpha");
+  const betaSeat = seats.find((s) => s.bot_id === "bot-beta");
+  assert.equal(alphaSeat?.enabled, true);
+  assert.equal(betaSeat?.enabled, false, "disabled seat must stay enabled: false after connect");
+  assert.equal(ticketCalls.length, 1);
+  assert.deepEqual(ticketCalls[0].agents, [AGENT_ALPHA], "disabled seat excluded from ticket/wake claims");
+  assert.match(io.text(), /locally disabled seat/);
+});
+
+test("connect --plugin fails closed on foreign service (installed && !owned), unknown state, and findOtherServers non-empty", async () => {
+  const setupApprovedHost = () => {
+    const home = tmp();
+    fs.mkdirSync(path.dirname(keyFile(home)), { recursive: true });
+    const x = createHostKey(keyFile(home));
+    const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [x]: HOST_ID } });
+    srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-alpha" });
+    const initialCfg = {
+      config_version: 1,
+      serve: "headless",
+      serve_lock: true,
+      mupot_api_url: API,
+      mupot_tenant: TENANT,
+      fleets: [{ name: "seatlink-example-host", managed_by: MANAGED_BY, host: "example-host", host_agent_id: HOST_ID, host_key_file: keyFile(home), seats: [] }],
+    };
+    fs.writeFileSync(cfgFile(home), JSON.stringify(initialCfg), { mode: 0o600 });
+    return { home, srv, before: fs.readFileSync(cfgFile(home), "utf8") };
+  };
+
+  // Case 1: installed: true + owned: false (unmarked foreign unit at canonical path)
+  {
+    const { home, srv, before } = setupApprovedHost();
+    const unitDir = path.join(home, ".config/systemd/user");
+    fs.mkdirSync(unitDir, { recursive: true });
+    fs.writeFileSync(path.join(unitDir, "mupot-seatlink.service"), "[Service]\nExecStart=/usr/bin/node run-headless.mjs\n");
+    const io = makeTestIo();
+    assert.equal(
+      await cliMain(["connect", "--url", API, "--tenant", TENANT, "--plugin"], {
+        io,
+        ...makeDeps(home, { run: fakeRun({ bots: DEFAULT_BOTS, serviceRunning: false }), fetchImpl: srv.fetchImpl }),
+      }),
+      1,
+    );
+    assert.match(io.text(), /did not write it/);
+    assert.equal(fs.readFileSync(cfgFile(home), "utf8"), before, "config.serve untouched on foreign service");
+  }
+
+  // Case 2: serviceStatus state === "unknown"
+  {
+    const { home, srv, before } = setupApprovedHost();
+    const unitDir = path.join(home, ".config/systemd/user");
+    fs.mkdirSync(unitDir, { recursive: true });
+    fs.writeFileSync(path.join(unitDir, "mupot-seatlink.service"), "# seatlink-managed-by: seatlink service install\n[Service]\n");
+    const runUnknown = fakeRun({
+      bots: DEFAULT_BOTS,
+      extra: {
+        "systemctl --user is-active": { ok: false, code: "ETIMEDOUT", stdout: "", stderr: "timeout" },
+        "systemctl --user is-enabled": { ok: false, code: 1, stdout: "disabled\n", stderr: "" },
+      },
+    });
+    const io = makeTestIo();
+    assert.equal(
+      await cliMain(["connect", "--url", API, "--tenant", TENANT, "--plugin"], {
+        io,
+        ...makeDeps(home, { run: runUnknown, fetchImpl: srv.fetchImpl }),
+      }),
+      1,
+    );
+    assert.match(io.text(), /state is unknown/);
+    assert.equal(fs.readFileSync(cfgFile(home), "utf8"), before, "config.serve untouched when service state unknown");
+  }
+
+  // Case 3: findOtherServers non-empty (foreign hand-made unit running without serve_lock)
+  {
+    const { home, srv, before } = setupApprovedHost();
+    const unitDir = path.join(home, ".config/systemd/user");
+    fs.mkdirSync(unitDir, { recursive: true });
+    fs.writeFileSync(path.join(unitDir, "custom-seatlink.service"), "[Service]\nExecStart=/usr/bin/node /opt/seatlink/run-headless.mjs\n");
+    const runForeignOther = fakeRun({
+      bots: DEFAULT_BOTS,
+      serviceRunning: false,
+      extra: {
+        "systemctl --user is-active custom-seatlink.service": { ok: true, code: 0, stdout: "active\n", stderr: "" },
+        "systemctl --user is-enabled custom-seatlink.service": { ok: true, code: 0, stdout: "enabled\n", stderr: "" },
+      },
+    });
+    const io = makeTestIo();
+    assert.equal(
+      await cliMain(["connect", "--url", API, "--tenant", TENANT, "--plugin"], {
+        io,
+        ...makeDeps(home, { run: runForeignOther, fetchImpl: srv.fetchImpl }),
+      }),
+      1,
+    );
+    assert.match(io.text(), /Another background seatlink server is present/);
+    assert.equal(fs.readFileSync(cfgFile(home), "utf8"), before, "config.serve untouched when another server exists");
+  }
+});
+
+test("connect with > 16 unapproved bots (17 bots): waits only for the sent 16-bot batch and completes setup cleanly", async () => {
+  const home = tmp();
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, allowAddBots: true });
+  const { fetchImpl } = makeServerFetch(srv);
+
+  const seventeenBots = Array.from({ length: 17 }, (_, i) => {
+    const n = String(i + 1).padStart(2, "0");
+    return { id: `bot-id-${n}`, name: `Bot${n}`, agent: "claude", paused: false };
+  });
+  const run = fakeRun({
+    bots: seventeenBots,
+    extra: { _unitFile: path.join(home, ".config/systemd/user/mupot-seatlink.service") },
+  });
+
+  let polls = 0;
+  const io = makeTestIo();
+  const code = await cliMain(["connect", "--url", API, "--tenant", TENANT, "--no-open"], {
+    io,
+    ...makeDeps(home, {
+      run,
+      fetchImpl,
+      sleep: async () => {
+        polls++;
+        if (polls === 1) {
+          const x = publicKeyX(keyFile(home));
+          srv.register(x, HOST_ID);
+          // Approve ONLY the 16 bots included in the sent approval page; bot-id-17 stays unapproved.
+          for (let i = 0; i < 16; i++) {
+            const n = String(i + 1).padStart(2, "0");
+            srv.whoami.grant(HOST_ID, {
+              agent_id: `aaaaaaaa-0000-4000-8000-0000000000${n}`,
+              slug: `bot${n}`,
+              name: `Bot${n}`,
+              runtime: "claude",
+              orca_bot_id: `bot-id-${n}`,
+              handback: false,
+            });
+          }
+        }
+      },
+    }),
+  });
+
+  assert.equal(code, 0, io.text());
+  assert.equal(polls, 1, "completed immediately once the sent 16-bot batch was approved");
+  assert.equal(srv.calls.length, 1);
+  assert.equal(srv.calls[0].body.bots.length, 16);
+  const saved = JSON.parse(fs.readFileSync(cfgFile(home), "utf8"));
+  assert.equal(saved.fleets[0].seats.length, 16);
+  assert.match(io.text(), /1 additional local bot beyond the 16-bot batch will be discovered automatically/);
+});
+
+test("preparePairing guards non-string url/tenant and inspectServeLock guards corrupt non-object JSON under UNREADABLE_GRACE_MS", async () => {
+  const home = tmp();
+  const d = makeDeps(home, { fetchImpl: async () => { throw new Error("no network"); } });
+  const badUrl = await preparePairing({ url: 12345, tenant: TENANT }, d);
+  assert.equal(badUrl.ok, false);
+  assert.equal(badUrl.code, "bad_address");
+
+  const badTenant = await preparePairing({ url: API, tenant: { bad: true } }, d);
+  assert.equal(badTenant.ok, false);
+  assert.equal(badTenant.code, "bad_tenant");
+
+  const lockFile = path.join(home, "state", "serve.lock");
+  for (const raw of ['"just-a-string"', "42", "[]", "true"]) {
+    fs.writeFileSync(lockFile, raw, { mode: 0o600 });
+    const mtime = fs.statSync(lockFile).mtimeMs;
+    const fresh = inspectServeLock({ file: lockFile, now: () => mtime + 1000 });
+    assert.equal(fresh.held, true, `fresh corrupt ${raw} fails closed within grace window`);
+    assert.equal(fresh.holder, null);
+    const expired = inspectServeLock({ file: lockFile, now: () => mtime + 120_000 });
+    assert.equal(expired.held, false, `stale corrupt ${raw} expires as unreadable lock`);
+    assert.equal(expired.deadReason, "unreadable lock");
+  }
 });
