@@ -563,6 +563,14 @@ Set top-level or fleet-level `"flight_source": "orca"` (default `"legacy_markers
 
 ### Task handback on a worker's pull request (`handback`, off by default)
 
+A follow-up covered by an ancestor flight reuses that coverage when remaining linked tasks are refused as
+already landed or done, provided at least one linked task has live ancestor coverage. Open extra tasks
+still start their own flight. With handback enabled, a successful covered correction whose ancestor
+already handed in its task gets a bot reminder to use `task_submit_result`, without the worker's report.
+This uses the existing bounded alert path: a crash after mail acceptance but before saving acceptance can
+repeat the same message after restart. Current task-status reads do not expose submission identity or
+time, so Seatlink cannot suppress this reminder based on a newer submission already in review.
+
 With `"handback": true` at the top level of `fleets.json` (the exact boolean `true`; anything else, or no key,
 keeps it off), seatlink can hand a flight's tasks back for review when the worker finishes. Without the key
 nothing changes: no report is read and no extra request is sent.
@@ -576,7 +584,10 @@ nothing changes: no report is read and no extra request is sent.
   dispatched again (a retry, a follow-up) holds the later dispatch's report, which is never used for an earlier
   dispatch. Without that proof there is no handback (`no_report`).
 - **What it sends.** The report must contain **exactly one** GitHub pull request URL
-  (`https://github.com/<owner>/<repo>/pull/<n>`); none, or two different ones, means no handback. The URL must
+  (`https://github.com/<owner>/<repo>/pull/<n>`); two different ones mean no handback. When none appears,
+  Seatlink can use exactly one structured `bot work list` PR for that exact dispatch, checked against the
+  registered remote of the dispatch's workspace repository. Missing, ambiguous, unreadable or foreign
+  repository metadata leaves the manual hand-in fallback. A URL in the report always wins. The URL must
   stand on its own: at the start of the text or after whitespace or an opening bracket, quote or markdown mark
   (never after a letter, digit, `:`, `=`, `/` or any other URL character, so a GitHub URL inside another URL
   never counts), with a repo that is not `.`, `..` or `.git`, and nothing but a path, `#`, punctuation or the

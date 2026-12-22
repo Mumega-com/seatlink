@@ -3699,3 +3699,87 @@ test("already-landed reconciliation: 409 flight_not_live with flight_status=land
     assert.equal(hRef.mails.length, 1, label);
   }
 });
+
+// Follow-up regressions: the covered current task and an older finished link share one item.
+function followupHarness({ parent = true, parentState = {}, extra = true, open = false, handback = true, initialMem = null, mail = null } = {}) {
+  return makeTestHarness({
+    initialMem: initialMem ?? {
+      __meta: { botEnabledAt: { [BOT_ALPHA]: 500_000 }, botEnrollmentGen: { [BOT_ALPHA]: 1 }, botEnrollmentAgent: { [BOT_ALPHA]: AGENT_ALPHA } },
+      ...(parent ? { ctx_root: { bot_id: BOT_ALPHA, agent_id: AGENT_ALPHA, host_agent_id: HOST_ID, flight_id: "flt-root", task_ids: [TASK_1], handback: { state: "done", tasks: { [TASK_1]: { state: "done", submission_id: "sub-old" } } }, ...parentState } } : {}),
+    },
+    reporterOpts: { handback }, sendBotMailImpl: mail,
+    workers: [{ dispatchId: "ctx_06afcf610f4b", outcome: "in_progress", host: "local" }],
+    botWork: { [BOT_ALPHA]: [{ dispatchId: "ctx_06afcf610f4b", startedAt: 1_000_000 }] },
+    workerDetails: {
+      ctx_06afcf610f4b: { dispatch: { id: "ctx_06afcf610f4b", followUpOf: "ctx_middle", depth: 1 }, worker: {} },
+      ctx_middle: { dispatch: { id: "ctx_middle", followUpOf: "ctx_root", depth: 1 }, worker: {} },
+    },
+    botItems: { [BOT_ALPHA]: [{ number: 300, owner: { botId: BOT_ALPHA }, links: [
+      { kind: "dispatch", ref: "ctx_root" }, { kind: "url", ref: `${API}/tasks/${TASK_1}` },
+      ...(extra ? [{ kind: "url", ref: `${API}/tasks/${TASK_2}` }] : []),
+    ] }] },
+    mupotOpts: { startReply: (p) => open && p.task_ids.includes(TASK_2) ? null : [409, { error: "flight_task_already_landed" }] },
+  });
+}
+for (const handback of [true, false]) test(`03:26Z covered task plus finished old task is covered, handback=${handback}`, async () => {
+  const h = followupHarness({ handback });
+  const out = await h.tick();
+  assert.equal(out.errors, 0);
+  assert.equal(h.mem().ctx_06afcf610f4b.skipped, "lineage_flight_live");
+  assert.equal(h.mails.length, 0);
+  assert.equal(h.logs.filter(x => x.includes("already covered")).length, 1);
+});
+test("follow-up open extra task still obtains its own flight", async () => {
+  const h = followupHarness({ open: true }); await h.tick();
+  assert.deepEqual(h.mem().ctx_06afcf610f4b.task_ids, [TASK_2]);
+  h.state.workers[0].outcome = "succeeded"; await h.tick();
+  assert.equal(h.mails.filter(m => m.body.includes("task_submit_result")).length, 1);
+});
+
+test("handback off suppresses a previously queued correction reminder", async () => {
+  const h = followupHarness({ extra: false }); await h.tick();
+  const mem = h.mem();
+  mem.ctx_06afcf610f4b.alerts = { followup_handback_required: { botSentAt: null, code: TASK_1 } };
+  const restart = followupHarness({ extra: false, handback: false, initialMem: mem });
+  restart.state.workers[0].outcome = "succeeded";
+  await restart.tick(); assert.equal(restart.mails.length, 0);
+});
+for (const opts of [{ parent: false }, { parentState: { skipped: "held" } }, { parentState: { landed: true, outcome: "succeeded" } }]) test(`finished links still refuse without live coverage ${JSON.stringify(opts)}`, async () => {
+  const h = followupHarness(opts); await h.tick();
+  assert.match(h.mem().ctx_06afcf610f4b.skipped, /^refused:/);
+  assert.equal(h.mails.length, 1);
+});
+for (const handback of [true, false]) test(`covered successful correction reminder survives restart, handback=${handback}`, async () => {
+  const h = followupHarness({ extra: false, handback }); await h.tick();
+  const next = followupHarness({ extra: false, handback, initialMem: h.mem() });
+  next.state.workers[0].outcome = "succeeded";
+  await next.tick(); await next.tick();
+  assert.equal(next.mails.length, handback ? 1 : 0);
+  if (handback) {
+    assert.match(next.mails[0].body, /ctx_06afcf610f4b/);
+    assert.match(next.mails[0].body, new RegExp(TASK_1));
+    assert.match(next.mails[0].body, /task_submit_result/);
+  }
+});
+
+for (const boundary of ["before_send", "after_send"]) test(`correction reminder crash ${boundary} replays at least once then stops`, async () => {
+  const h = followupHarness({ extra: false }); await h.tick();
+  h.state.workers[0].outcome = "succeeded";
+  const save = h.store.save;
+  h.store.save = (v) => {
+    const intent = v.ctx_06afcf610f4b?.alerts?.followup_handback_required;
+    if (boundary === "before_send" && intent) { save(v); throw new Error("simulated crash before mail"); }
+    if (boundary === "after_send" && h.mails.length) throw new Error("simulated crash after mail");
+    save(v);
+  };
+  await h.tick();
+  assert.equal(h.mails.length, boundary === "before_send" ? 0 : 1);
+  const restart = followupHarness({ extra: false, initialMem: h.mem() });
+  restart.state.workers = []; // the durable intent survives even when the worker is no longer listed
+  await restart.tick(); await restart.tick();
+  assert.equal(restart.mails.length, 1);
+  if (boundary === "after_send") assert.equal(restart.mails[0].body, h.mails[0].body);
+  const again = followupHarness({ extra: false, initialMem: restart.mem() });
+  again.state.workers[0].outcome = "succeeded";
+  await again.tick(); assert.equal(again.mails.length, 0);
+});
