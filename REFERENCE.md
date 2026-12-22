@@ -563,18 +563,9 @@ Set top-level or fleet-level `"flight_source": "orca"` (default `"legacy_markers
 
 ### Task handback on a worker's pull request (`handback`, off by default)
 
-A follow-up covered by an ancestor flight reuses that coverage when remaining linked tasks are refused as
-already landed or done, provided at least one linked task has live ancestor coverage. Open extra tasks
-still start their own flight. With handback enabled, a successful covered correction whose ancestor
-already handed in its task gets a bot reminder to use `task_submit_result`, without the worker's report.
-Only a newly tracked covered worker observed running and then successful can create a reminder. Old
-records and workers first seen already finished are silently handled; an already saved intent still
-replays after restart. The existing `outcome` field records that transition; no schema field is added to
-old records. Reminders go only to the bot, preserve enrollment generation, save after each mail, and
-are suppressed when the parent's flight has landed. The instruction comes first, followed by at most
-five task identifiers and a count of any others. This uses the existing bounded alert path: a crash
-after mail acceptance but before saving acceptance can repeat that message after restart. Current task-status reads do not expose submission identity or
-time, so Seatlink cannot suppress this reminder based on a newer submission already in review.
+A follow-up with live ancestor coverage from the same bot, agent, host and current enrollment reuses
+that coverage when all remaining linked tasks are refused as already landed or done. An open extra
+task still starts its own flight. Other coverage and warning behavior stays unchanged.
 
 With `"handback": true` at the top level of `fleets.json` (the exact boolean `true`; anything else, or no key,
 keeps it off), seatlink can hand a flight's tasks back for review when the worker finishes. Without the key
@@ -592,7 +583,8 @@ nothing changes: no report is read and no extra request is sent.
   (`https://github.com/<owner>/<repo>/pull/<n>`); two different ones mean no handback. When none appears,
   Seatlink can use exactly one open structured `bot work list` PR for that exact dispatch, checked against the
   registered remote of the dispatch's workspace repository. Missing, ambiguous, unreadable or foreign
-  repository metadata leaves the manual hand-in fallback. A URL in the report always wins. The URL must
+  repository metadata leaves the manual hand-in fallback. Orca state `draft` is also unused, so hand-in
+  remains manual for draft PRs. A URL in the report always wins. The URL must
   stand on its own: at the start of the text or after whitespace or an opening bracket, quote or markdown mark
   (never after a letter, digit, `:`, `=`, `/` or any other URL character, so a GitHub URL inside another URL
   never counts), with a repo that is not `.`, `..` or `.git`, and nothing but a path, `#`, punctuation or the

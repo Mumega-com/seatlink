@@ -108,7 +108,7 @@ test("dispatch metadata PR: none, one, two, foreign repository and other dispatc
   assert.equal(dispatchPrUrl([row(PR)], "ctx_1", "https://evil.example/example-org/example-repo"), null);
 });
 
-for (const state of ["closed", "merged", null, undefined]) test(`R8 metadata PR requires open state: ${state}`, () => {
+for (const state of ["closed", "merged", "draft", null, undefined]) test(`R8 metadata PR requires open state: ${state}`, () => {
   assert.equal(dispatchPrUrl([{ dispatchId: "ctx_1", pr: { url: PR, state } }], "ctx_1", "https://github.com/example-org/example-repo.git"), null);
 });
 
