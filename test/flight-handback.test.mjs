@@ -7,7 +7,7 @@ import os from "node:os";
 import path from "node:path";
 import { callFlightEndpoint, canonicalFlightMessage, handbackRequestKey, handbackFlightTask, handbackBody, parseHandbackAnswer, handbackRetryable, FLIGHT_OPS } from "../lib/flights-client.mjs";
 import { makeFlightReporter, extractPrUrls, buildHandbackDraft, HANDBACK_MAX_TRIES, HANDBACK_MAX_PAYLOAD_BYTES, HANDBACK_MAX_CALLS_PER_PASS, HANDBACK_TIMEOUT_MS, HANDBACK_WHOAMI_TTL_MS } from "../lib/flights.mjs";
-import { makeOrca } from "../lib/orca.mjs";
+import { makeOrca, dispatchPrUrl } from "../lib/orca.mjs";
 import { parseGranted, whoamiByKey } from "../lib/host-identity.mjs";
 
 const { publicKey, privateKey } = crypto.generateKeyPairSync("ed25519");
@@ -92,10 +92,56 @@ function harness({ workers, tasks = [T1], report = REPORT, handback, server = {}
     store: { load: () => mem, save: (v) => (mem = structuredClone(v)) }, log: (l) => logs.push(l), fetchImpl: s.fetchImpl,
     minGapMs: 0, now: () => clock, alerter, ...(handback === undefined ? {} : { handback }), ...(fence ? { fence } : {}), ...(call ? { call } : {}),
   });
-  return { s, r, logs, mem: () => mem, reportReads: () => reportReads, tick: (ms = 0) => ((clock += ms), r.tick()) };
+  return { s, r, orca, logs, mem: () => mem, reportReads: () => reportReads, tick: (ms = 0) => ((clock += ms), r.tick()) };
 }
 const running = (id = "ctx_1") => ({ list: [{ dispatchId: id, outcome: "in_progress", host: "local", agent: "claude/x" }] });
 const settle = (w, outcome = "succeeded") => (w.list = [{ ...w.list[0], outcome, state: outcome }]);
+
+test("dispatch metadata PR: none, one, two, foreign repository and other dispatch", () => {
+  const remote = "git@github.com:example-org/example-repo.git";
+  const row = (url, dispatchId = "ctx_1") => ({ dispatchId, pr: { url, state: "open" } });
+  assert.equal(dispatchPrUrl([], "ctx_1", remote), null);
+  assert.equal(dispatchPrUrl([row(PR)], "ctx_1", remote), PR);
+  assert.equal(dispatchPrUrl([row(PR), row(PR.replace("42", "43"))], "ctx_1", remote), null);
+  assert.equal(dispatchPrUrl([row("https://github.com/other/repo/pull/42")], "ctx_1", remote), null);
+  assert.equal(dispatchPrUrl([row(PR, "ctx_other")], "ctx_1", remote), null);
+  assert.equal(dispatchPrUrl([row(PR)], "ctx_1", "https://evil.example/example-org/example-repo"), null);
+});
+
+for (const state of ["closed", "merged", "draft", null, undefined]) test(`R8 metadata PR requires open state: ${state}`, () => {
+  assert.equal(dispatchPrUrl([{ dispatchId: "ctx_1", pr: { url: PR, state } }], "ctx_1", "https://github.com/example-org/example-repo.git"), null);
+});
+
+test("Orca PR adapter binds the exact dispatch to its workspace registered repository", async () => {
+  const calls = [];
+  const orca = makeOrca({ exec: (cli, args, opts, cb) => {
+    calls.push(args);
+    assert.equal(opts.cwd, "/");
+    let result;
+    if (args[0] === "orchestration") result = { dispatch: { id: "ctx_1" }, worker: { dispatchId: "ctx_1", worktreeId: "repo::/workspace" } };
+    else if (args[0] === "worktree") result = { worktree: { repoId: "repo-id" } };
+    else if (args[0] === "repo") result = { repo: { gitRemoteIdentity: { remoteUrl: "https://github.com/example-org/example-repo.git" } } };
+    else result = { items: [{ dispatchId: "ctx_1", pr: { url: PR, state: "open" } }, { dispatchId: "ctx_other", pr: { url: PR.replace("42", "99"), state: "open" } }] };
+    cb(null, JSON.stringify({ ok: true, result }));
+  } });
+  assert.equal(await orca.workerPrUrl("ctx_1", "bot-id"), PR);
+  assert.deepEqual(calls.map(a => a.slice(0, 2)), [["orchestration", "worker-show"], ["worktree", "show"], ["repo", "show"], ["bot", "work"]]);
+  assert.ok(calls[1].includes("id:repo::/workspace"));
+  assert.ok(calls[2].includes("id:repo-id"));
+});
+
+for (const body of ["No URL", PR, `${PR} https://github.com/other/repo/pull/1`]) test(`report URL precedence: ${body}`, async () => {
+  const workers = running();
+  const h = harness({ workers, handback: true, report: { outcome: "succeeded", subject: "done", body } });
+  let reads = 0;
+  // The injected adapter stands in for Orca's structured records, never worker prose.
+  h.orca.workerPrUrl = async () => { reads++; return PR.replace("42", "43"); };
+  await h.tick(); settle(workers); await h.tick();
+  const calls = h.s.calls.filter(c => c.op === "handback");
+  assert.equal(reads, body === "No URL" ? 1 : 0);
+  assert.equal(calls.length, body.includes("other/repo") ? 0 : 1);
+  if (calls.length) assert.equal(calls[0].p.pr_url, body === "No URL" ? PR.replace("42", "43") : PR);
+});
 
 // ── client ────────────────────────────────────────────────────────────────────────────────────────────────
 

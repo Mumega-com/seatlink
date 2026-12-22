@@ -3699,3 +3699,60 @@ test("already-landed reconciliation: 409 flight_not_live with flight_status=land
     assert.equal(hRef.mails.length, 1, label);
   }
 });
+
+
+// Scoped mixed-task refusal regressions; all other flight behavior stays as on main.
+function followupHarness({ parent = true, parentState = {}, open = false, handback = true, generation = 1, reason = "flight_task_already_landed" } = {}) {
+  return makeTestHarness({
+    initialMem: {
+      __meta: { botEnabledAt: { [BOT_ALPHA]: 500_000 }, botEnrollmentGen: { [BOT_ALPHA]: generation }, botEnrollmentAgent: { [BOT_ALPHA]: AGENT_ALPHA } },
+      ...(parent ? { ctx_root: { bot_id: BOT_ALPHA, agent_id: AGENT_ALPHA, host_agent_id: HOST_ID, enrollment_gen: generation, flight_id: "flt-root", task_ids: [TASK_1], ...parentState } } : {}),
+    },
+    reporterOpts: { handback },
+    workers: [{ dispatchId: "ctx_06afcf610f4b", outcome: "in_progress", host: "local" }],
+    botWork: { [BOT_ALPHA]: [{ dispatchId: "ctx_06afcf610f4b", startedAt: 1_000_000 }] },
+    workerDetails: {
+      ctx_06afcf610f4b: { dispatch: { id: "ctx_06afcf610f4b", followUpOf: "ctx_middle", depth: 1 }, worker: {} },
+      ctx_middle: { dispatch: { id: "ctx_middle", followUpOf: "ctx_root", depth: 1 }, worker: {} },
+    },
+    botItems: { [BOT_ALPHA]: [{ number: 300, owner: { botId: BOT_ALPHA }, links: [
+      { kind: "dispatch", ref: "ctx_root" }, { kind: "url", ref: `${API}/tasks/${TASK_1}` },
+      { kind: "url", ref: `${API}/tasks/${TASK_2}` },
+    ] }] },
+    mupotOpts: { startReply: (p) => open && p.task_ids.includes(TASK_2) ? null : [409, { error: reason }] },
+  });
+}
+for (const handback of [true, false]) for (const reason of ["flight_task_already_landed", "flight_task_already_done"]) test(`03:26Z covered task plus finished old task is covered, handback=${handback}, reason=${reason}`, async () => {
+  const h = followupHarness({ handback, reason });
+  const out = await h.tick();
+  assert.equal(out.errors, 0);
+  assert.equal(h.mem().ctx_06afcf610f4b.skipped, "lineage_flight_live");
+  assert.equal(h.mails.length, 0); assert.equal(h.alerts.length, 0);
+  assert.equal(h.logs.filter(x => x.includes("already covered")).length, 1);
+});
+test("follow-up open extra task still obtains its own flight", async () => {
+  const h = followupHarness({ open: true }); await h.tick();
+  assert.deepEqual(h.mem().ctx_06afcf610f4b.task_ids, [TASK_2]);
+});
+for (const state of [{ bot_id: BOT_BETA }, { agent_id: AGENT_BETA }, { host_agent_id: "foreign-host" }, { enrollment_gen: 9 }, { outcome: "failed", landed: false }, { landed: "failed" }, { landed: "refused" }]) test(`R7 mixed coverage rejects foreign or stale ancestor ${JSON.stringify(state)}`, async () => {
+  const h = followupHarness({ parentState: state }); const out = await h.tick();
+  assert.match(h.mem().ctx_06afcf610f4b.skipped, /^refused:/); assert.equal(out.errors, 1); assert.equal(h.mails.length, 1);
+});
+for (const opts of [{ parent: false }, { parentState: { skipped: "held" } }, { parentState: { landed: true, outcome: "succeeded" } }]) test(`finished links still refuse without live coverage ${JSON.stringify(opts)}`, async () => {
+  const h = followupHarness(opts); await h.tick();
+  assert.match(h.mem().ctx_06afcf610f4b.skipped, /^refused:/);
+  assert.equal(h.mails.length, 1);
+});
+test("scoped coverage retains generation 2 on a started extra-task flight for its next follow-up", async () => {
+  const h = followupHarness({ open: true, generation: 2 }); await h.tick();
+  assert.equal(h.mem().ctx_06afcf610f4b.enrollment_gen, 2);
+  h.state.workers = [{ dispatchId: "ctx_next", host: "local", outcome: "in_progress" }];
+  h.state.botWork[BOT_ALPHA] = [{ dispatchId: "ctx_next", startedAt: 1_000_000 }];
+  h.state.workerDetails.ctx_next = { dispatch: { id: "ctx_next", followUpOf: "ctx_06afcf610f4b", depth: 1 }, worker: {} };
+  h.state.botItems[BOT_ALPHA] = [{ number: 301, owner: { botId: BOT_ALPHA }, links: [
+    { kind: "dispatch", ref: "ctx_06afcf610f4b" }, { kind: "url", ref: `${API}/tasks/${TASK_2}` }, { kind: "url", ref: `${API}/tasks/${TASK_3}` },
+  ] }];
+  const out = await h.tick();
+  assert.equal(out.errors, 0); assert.equal(h.mem().ctx_next.skipped, "lineage_flight_live");
+  assert.equal(h.mails.length, 0);
+});
