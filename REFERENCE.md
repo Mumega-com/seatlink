@@ -567,8 +567,13 @@ A follow-up covered by an ancestor flight reuses that coverage when remaining li
 already landed or done, provided at least one linked task has live ancestor coverage. Open extra tasks
 still start their own flight. With handback enabled, a successful covered correction whose ancestor
 already handed in its task gets a bot reminder to use `task_submit_result`, without the worker's report.
-This uses the existing bounded alert path: a crash after mail acceptance but before saving acceptance can
-repeat the same message after restart. Current task-status reads do not expose submission identity or
+Only a newly tracked covered worker observed running and then successful can create a reminder. Old
+records and workers first seen already finished are silently handled; an already saved intent still
+replays after restart. The existing `outcome` field records that transition; no schema field is added to
+old records. Reminders go only to the bot, preserve enrollment generation, save after each mail, and
+are suppressed when the parent's flight has landed. The instruction comes first, followed by at most
+five task identifiers and a count of any others. This uses the existing bounded alert path: a crash
+after mail acceptance but before saving acceptance can repeat that message after restart. Current task-status reads do not expose submission identity or
 time, so Seatlink cannot suppress this reminder based on a newer submission already in review.
 
 With `"handback": true` at the top level of `fleets.json` (the exact boolean `true`; anything else, or no key,
@@ -585,7 +590,7 @@ nothing changes: no report is read and no extra request is sent.
   dispatch. Without that proof there is no handback (`no_report`).
 - **What it sends.** The report must contain **exactly one** GitHub pull request URL
   (`https://github.com/<owner>/<repo>/pull/<n>`); two different ones mean no handback. When none appears,
-  Seatlink can use exactly one structured `bot work list` PR for that exact dispatch, checked against the
+  Seatlink can use exactly one open structured `bot work list` PR for that exact dispatch, checked against the
   registered remote of the dispatch's workspace repository. Missing, ambiguous, unreadable or foreign
   repository metadata leaves the manual hand-in fallback. A URL in the report always wins. The URL must
   stand on its own: at the start of the text or after whitespace or an opening bracket, quote or markdown mark
@@ -597,6 +602,12 @@ nothing changes: no report is read and no extra request is sent.
   report text (control characters removed, capped well under the server's 12 KiB payload limit). The
   `client_request_id` is `handback:` + the SHA-256 hex of the flight's own `client_request_id` (its dispatch
   id): always 73 characters.
+  Before the first handback, the report read uses at most two serial Orca CLI reads at 15 seconds each.
+  The no-address fallback adds at most four more serial reads at 15 seconds each: worker-show,
+  worktree show, repo show and bot work list. Thus Orca reads can take up to 90 seconds, including up
+  to 60 additional seconds for the fallback, before landing. With defaults, the optional grant check
+  (5 seconds) and five handback requests (5 seconds each) bring the handback path's pre-land budget
+  to about 120 seconds per flight, plus process scheduling and local work.
 - **Same bytes on every retry, also after a crash.** The PR URL and result are frozen and written to
   `flights.json` before the first handback request is sent, so every retry, including one after seatlink was
   stopped or crashed right after mupot accepted a request, signs the identical payload under a fresh nonce

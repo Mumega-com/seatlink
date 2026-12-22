@@ -99,13 +99,17 @@ const settle = (w, outcome = "succeeded") => (w.list = [{ ...w.list[0], outcome,
 
 test("dispatch metadata PR: none, one, two, foreign repository and other dispatch", () => {
   const remote = "git@github.com:example-org/example-repo.git";
-  const row = (url, dispatchId = "ctx_1") => ({ dispatchId, pr: { url } });
+  const row = (url, dispatchId = "ctx_1") => ({ dispatchId, pr: { url, state: "open" } });
   assert.equal(dispatchPrUrl([], "ctx_1", remote), null);
   assert.equal(dispatchPrUrl([row(PR)], "ctx_1", remote), PR);
   assert.equal(dispatchPrUrl([row(PR), row(PR.replace("42", "43"))], "ctx_1", remote), null);
   assert.equal(dispatchPrUrl([row("https://github.com/other/repo/pull/42")], "ctx_1", remote), null);
   assert.equal(dispatchPrUrl([row(PR, "ctx_other")], "ctx_1", remote), null);
   assert.equal(dispatchPrUrl([row(PR)], "ctx_1", "https://evil.example/example-org/example-repo"), null);
+});
+
+for (const state of ["closed", "merged", null, undefined]) test(`R8 metadata PR requires open state: ${state}`, () => {
+  assert.equal(dispatchPrUrl([{ dispatchId: "ctx_1", pr: { url: PR, state } }], "ctx_1", "https://github.com/example-org/example-repo.git"), null);
 });
 
 test("Orca PR adapter binds the exact dispatch to its workspace registered repository", async () => {
@@ -117,7 +121,7 @@ test("Orca PR adapter binds the exact dispatch to its workspace registered repos
     if (args[0] === "orchestration") result = { dispatch: { id: "ctx_1" }, worker: { dispatchId: "ctx_1", worktreeId: "repo::/workspace" } };
     else if (args[0] === "worktree") result = { worktree: { repoId: "repo-id" } };
     else if (args[0] === "repo") result = { repo: { gitRemoteIdentity: { remoteUrl: "https://github.com/example-org/example-repo.git" } } };
-    else result = { items: [{ dispatchId: "ctx_1", pr: { url: PR } }, { dispatchId: "ctx_other", pr: { url: PR.replace("42", "99") } }] };
+    else result = { items: [{ dispatchId: "ctx_1", pr: { url: PR, state: "open" } }, { dispatchId: "ctx_other", pr: { url: PR.replace("42", "99"), state: "open" } }] };
     cb(null, JSON.stringify({ ok: true, result }));
   } });
   assert.equal(await orca.workerPrUrl("ctx_1", "bot-id"), PR);
