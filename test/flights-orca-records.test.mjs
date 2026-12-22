@@ -3744,6 +3744,12 @@ test("handback off suppresses a previously queued correction reminder", async ()
   restart.state.workers[0].outcome = "succeeded";
   await restart.tick(); assert.equal(restart.mails.length, 0);
 });
+
+for (const used of [true, false]) test(`correction reminder requires evidence of a used handback: ${used}`, async () => {
+  const h = followupHarness({ extra: false, parentState: { handback: { state: "fallback", tasks: { [TASK_1]: { state: "fallback", reason: used ? "handback_already_used" : "no_pr_url" } } } } });
+  await h.tick(); h.state.workers[0].outcome = "succeeded"; await h.tick();
+  assert.equal(h.mails.length, used ? 1 : 0);
+});
 for (const opts of [{ parent: false }, { parentState: { skipped: "held" } }, { parentState: { landed: true, outcome: "succeeded" } }]) test(`finished links still refuse without live coverage ${JSON.stringify(opts)}`, async () => {
   const h = followupHarness(opts); await h.tick();
   assert.match(h.mem().ctx_06afcf610f4b.skipped, /^refused:/);
