@@ -7,6 +7,7 @@ import { BotSeat, formatBotNotice, WAKE_LOOK_MS } from "../lib/bot-seat.mjs";
 import { toHint } from "../lib/hints.mjs";
 import { canonicalWakeReceiptMessage, postWakeReceipt, makeWakeReceipter, proofIdOf, WAKE_RECEIPT_DOMAIN } from "../lib/wake-receipt.mjs";
 import { mintHostTicket } from "../lib/channel.mjs";
+import { makeOrca } from "../lib/orca.mjs";
 import { seatlinkVersion, userAgent } from "../lib/user-agent.mjs";
 
 // A fixed Ed25519 key (seed = 32 bytes of 0x07). Ed25519 signatures are deterministic.
@@ -219,6 +220,9 @@ test("terminal seat: ordinary mail makes no request", async () => {
 
 // ---- bot seat ---------------------------------------------------------------------------
 
+// The real shape of `orca agent show <id> --json`, trimmed: the state lives in `places`, never at the top.
+const shown = (id, states) => ({ orcaSessionId: id, places: states.map((state) => ({ orcaSessionId: id, state })) });
+
 function bot({ spec = {}, chats, show, send, wakeLookMs = 200, fetchAnswers = [json(200, {})] } = {}) {
   const events = [], logs = [], receipts = [], cursors = {};
   const f = recorder(fetchAnswers);
@@ -230,7 +234,7 @@ function bot({ spec = {}, chats, show, send, wakeLookMs = 200, fetchAnswers = [j
       return send ? send(args) : { accepted: true, verified: true, messageId: "msg_1", requestId: "r1" };
     },
     async botChats(b) { events.push("look"); orcaCalls.push(["botChats", b]); return chats ? chats() : [{ id: "chat-home", home: true, homeOf: "owner" }, { id: "chat-other", home: false }]; },
-    async agentShow(id) { orcaCalls.push(["agentShow", id]); return show ? show(id) : { state: "done" }; },
+    async agentShow(id) { orcaCalls.push(["agentShow", id]); return show ? show(id) : shown(id, ["done"]); },
   };
   const fetchImpl = async (u, i) => { events.push("receipt"); return f.fetchImpl(u, i); };
   const wake = makeWakeReceipter({ api: "https://pot.example", tenant: "acme-pot", identity: () => ({ hostAgentId: HOST, key: KEY }), fetchImpl, sleep: async () => {} });
@@ -255,7 +259,7 @@ test("bot seat: Home chat done -> notice, then receipt; the order is look, send,
 
 test("bot seat: working, blocked, waiting, unknown value: notice goes out, no receipt, the reason is logged", async () => {
   for (const [state, text] of [["working", /busy/], ["blocked", /busy/], ["waiting", /busy/], ["sleeping", /could not be read/], [undefined, /could not be read/]]) {
-    const b = bot({ show: () => ({ state }) });
+    const b = bot({ show: (id) => shown(id, [state]) });
     await b.go(testHint(4));
     assert.deepEqual(b.events.filter((e) => e !== "look"), ["send"], String(state));
     assert.equal(b.cursors[AGENT], 4);
@@ -273,7 +277,15 @@ test("bot seat: no Home chat, two Home chats, an error, a bad answer, an other c
     { chats: () => "garbage" },
     { show: () => { throw new Error("no such chat"); } },
     { show: () => null },
-    { show: () => ({ orcaSessionId: "other-chat", state: "done" }) },
+    { show: () => shown("other-chat", ["done"]) },
+    { show: (id) => ({ orcaSessionId: "other-chat", places: [{ orcaSessionId: id, state: "done" }] }) }, // the answer itself names another chat
+    { show: () => ({ state: "done" }) }, // the old guessed shape: state at the top only
+    { show: (id) => ({ orcaSessionId: id, places: [] }) },
+    { show: (id) => ({ orcaSessionId: id }) },
+    { show: (id) => ({ orcaSessionId: id, places: [{ state: "done" }] }) }, // a place without its id
+    { show: (id) => ({ orcaSessionId: id, places: [{ orcaSessionId: "other-chat", state: "done" }] }) },
+    { show: (id) => ({ orcaSessionId: id, places: [{ orcaSessionId: id, state: "done" }, { orcaSessionId: "other-chat", state: "done" }] }) },
+    { show: (id) => shown(id, ["done", "sleeping"]) },
   ];
   for (const c of cases) {
     const b = bot(c);
@@ -281,6 +293,18 @@ test("bot seat: no Home chat, two Home chats, an error, a bad answer, an other c
     assert.ok(b.events.includes("send") && !b.events.includes("receipt"), JSON.stringify(Object.keys(c)));
     assert.equal(b.cursors[AGENT], 4);
     assert.ok(b.logs.some((l) => /wake test not confirmed: the agent's state could not be read/.test(l)));
+  }
+});
+
+test("bot seat: places decide: two done is idle, one working among done is busy", async () => {
+  const two = bot({ show: (id) => shown(id, ["done", "done"]) });
+  await two.go(testHint(4));
+  assert.deepEqual(two.events, ["look", "send", "receipt"]);
+  for (const odd of ["working", "blocked", "waiting"]) {
+    const b = bot({ show: (id) => shown(id, ["done", odd]) });
+    await b.go(testHint(4));
+    assert.ok(b.events.includes("send") && !b.events.includes("receipt"), odd);
+    assert.ok(b.logs.some((l) => /wake test not confirmed.*busy/.test(l)), odd);
   }
 });
 
@@ -438,4 +462,45 @@ test("terminal seat: a delivery without proven idle sends no receipt (guess, tim
   assert.equal(t.calls.filter((c) => c[0] === "send").length, 1, "the notice itself is unchanged");
   assert.equal(t.f.calls.length, 0);
   assert.ok(t.logs.some((l) => /wake test not confirmed/.test(l)));
+});
+
+// ---- conversation text never leaves the orca wrapper ------------------------------------
+
+const MARK = "zebra-marker-secret";
+const SID = "11111111-1111-4111-8111-111111111111";
+const realShow = () => ({ orcaSessionId: SID, kind: "chat", places: [{ orcaSessionId: SID, kind: "chat", agent: "codex", state: "done", title: MARK, lastAssistantMessage: MARK, updatedAt: 1 }] });
+// A fake `orca` program: answers by its arguments with the given JSON (or a failure).
+const fakeCli = (answer) => (cli, args, opts, cb) => {
+  const a = answer(args);
+  if (a instanceof Error) return cb(Object.assign(new Error(`${a.message} ${MARK}`), { code: 1 }), JSON.stringify({ ok: false, error: { code: "boom", message: `bad ${MARK}` } }));
+  cb(null, typeof a === "string" ? a : JSON.stringify({ ok: true, result: a }));
+};
+
+test("orca wrapper: agentShow and botChats keep only the fields that are read", async () => {
+  const o = makeOrca({ cli: "orca", exec: fakeCli((args) => (args[0] === "agent" ? realShow() : { chats: [{ id: "c1", home: true, homeOf: "owner", title: MARK, lastAssistantMessage: MARK }] })) });
+  const shownAnswer = await o.agentShow(SID);
+  assert.deepEqual(shownAnswer, { orcaSessionId: SID, places: [{ orcaSessionId: SID, state: "done" }] });
+  assert.deepEqual(await o.botChats("b"), { chats: [{ id: "c1", home: true, homeOf: "owner" }] });
+  assert.ok(!JSON.stringify([shownAnswer]).includes(MARK));
+});
+
+test("orca wrapper: a broken answer or a failed call never carries the text", async () => {
+  for (const answer of [() => ({ title: MARK, places: "x" + MARK }), () => `{not json ${MARK}`, () => new Error("fail")]) {
+    const o = makeOrca({ cli: "orca", exec: fakeCli(answer) });
+    for (const call of [() => o.agentShow(SID), () => o.botChats("b")]) {
+      let out;
+      try { out = JSON.stringify(await call()); } catch (e) { out = `${e.message} ${e.stack} ${JSON.stringify(e)}`; }
+      assert.ok(!out.includes(MARK), out);
+    }
+  }
+});
+
+test("bot seat on the real wrapper: the text reaches no log line, receipt record or mail", async () => {
+  const o = makeOrca({ cli: "orca", exec: fakeCli((args) => (args[0] === "agent" ? { ...realShow(), orcaSessionId: SID } : { chats: [{ id: SID, home: true, homeOf: "owner", title: MARK }] })) });
+  const b = bot();
+  const orca = { ...b.seat.orca, botChats: (x) => o.botChats(x), agentShow: (x) => o.agentShow(x) };
+  b.seat.orca = orca;
+  await b.go(testHint(4));
+  assert.deepEqual(b.events.filter((e) => e !== "look"), ["send", "receipt"]);
+  assert.ok(!JSON.stringify([b.logs, b.receipts, b.orcaCalls]).includes(MARK));
 });
