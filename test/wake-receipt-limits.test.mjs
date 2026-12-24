@@ -18,6 +18,7 @@ const KEY = crypto.generateKeyPairSync("ed25519").privateKey;
 const HOST = "11111111-1111-4111-8111-111111111111";
 const AGENT = "22222222-2222-4222-8222-222222222222";
 const AGENT2 = "33333333-3333-4333-8333-333333333333";
+const AGENT3 = "44444444-4444-4444-8444-444444444444";
 const BOT = "5eed0006-0000-4000-8000-000000000006";
 const proofN = (n) => "wprf_" + n.toString(16).padStart(32, "0");
 const ordinary = (seq, extra = {}) => toHint({ id: `msg-${seq}`, seq, from_agent: "alpha", kind: "message", request_id: `req-${seq}`, ...extra });
@@ -84,12 +85,12 @@ test("a hint with the right request id from anyone else is ordinary mail: no loo
 
 // ---- 1b: the limit ----------------------------------------------------------------------------
 
-test("budget: 5 in 10 minutes, the window moves, one 'first' per run of refusals", () => {
-  assert.equal(LIMIT_MAX, 5);
+test("budget: 15 in 10 minutes, the window moves, one 'first' per run of refusals", () => {
+  assert.equal(LIMIT_MAX, 15);
   assert.equal(LIMIT_WINDOW_MS, 600_000);
   let now = 0;
   const b = makeReceiptBudget({ now: () => now });
-  for (let i = 0; i < 5; i++) assert.equal(b.take(), "ok");
+  for (let i = 0; i < 15; i++) assert.equal(b.take(), "ok");
   assert.deepEqual([b.take(), b.take(), b.take()], ["first", "over", "over"]);
   now = LIMIT_WINDOW_MS - 1;
   assert.equal(b.take(), "over");
@@ -97,24 +98,33 @@ test("budget: 5 in 10 minutes, the window moves, one 'first' per run of refusals
   assert.equal(b.take(), "ok");
 });
 
-test("the 6th test inside the window sends no request and gives one log line; the repeat of a failed request counts", async () => {
+test("the 16th test inside the window sends no request and gives one log line", async () => {
   const f = recorder();
   const logs = [];
   const r = receipter(f);
-  const tests = [1, 2, 3, 4, 5, 6, 7].map((n) => ({ proofId: proofN(n), messageId: `m${n}`, seq: n }));
+  const tests = Array.from({ length: 17 }, (_, n) => ({ proofId: proofN(n + 1), messageId: `m${n}`, seq: n + 1 }));
   await r.confirm({ seat: "s", agentId: AGENT, tests, idle: true, log: (l) => logs.push(l) });
-  assert.equal(f.calls.length, 5);
-  assert.equal(logs.filter((l) => /wake test confirmed/.test(l)).length, 5);
+  assert.equal(f.calls.length, 15);
+  assert.equal(logs.filter((l) => /wake test confirmed/.test(l)).length, 15);
   assert.equal(logs.filter((l) => /not confirmed/.test(l)).length, 1, logs.join("\n"));
-  // repeats are included: 503 then ok uses two places
+});
+
+test("a repeat that reaches the limit counts, sends nothing and gives the limit line", async () => {
+  const logs = [];
+  const f = recorder(() => json(503));
+  const r = receipter(f, { budget: makeReceiptBudget({ max: 1 }) });
+  await r.confirm({ seat: "s", agentId: AGENT, tests: [{ proofId: proofN(1), messageId: "m", seq: 1 }], idle: true, log: (l) => logs.push(l) });
+  assert.equal(f.calls.length, 1, "the repeat was cut by the limit");
+  assert.deepEqual(logs, ["s: wake test not confirmed: too many confirmations from this computer just now"]);
+  // and repeats take places: 503 then ok uses two
   const g = recorder((n) => (n % 2 ? json(503) : json(200)));
-  const r2 = receipter(g);
-  await r2.confirm({ seat: "s", agentId: AGENT, tests: tests.slice(0, 4), idle: true, log: () => {} });
-  assert.equal(g.calls.length, 5, "2 + 2 requests, then the fifth is the first repeat of the third test; the rest is cut");
+  const r2 = receipter(g, { budget: makeReceiptBudget({ max: 4 }) });
+  await r2.confirm({ seat: "s", agentId: AGENT, tests: [1, 2, 3].map((n) => ({ proofId: proofN(n), messageId: "m", seq: n })), idle: true, log: () => {} });
+  assert.equal(g.calls.length, 4);
 });
 
 test("without the new rule a limit-free receipter would send all: the limit is the budget object, shared when given", async () => {
-  const budget = makeReceiptBudget();
+  const budget = makeReceiptBudget({ max: 5 });
   const f = recorder();
   const a = receipter(f, { budget }), b = receipter(f, { budget });
   const mk = (from) => Array.from({ length: 3 }, (_, i) => ({ proofId: proofN(from + i), messageId: "m", seq: 1 }));
@@ -133,43 +143,59 @@ test("the set of used proof ids keeps the newest 200", async () => {
   assert.ok(!r.claimed.has(proofN(1)) && r.claimed.has(proofN(CLAIMED_MAX + 50)));
 });
 
-// ---- 2: a terminal seat needs a fresh look ----------------------------------------------------
+// ---- 2: a terminal seat never confirms a wake test --------------------------------------------
 
-test("terminal seat, status done, a batch with a test: one probe right before typing; its yes gives the receipt", async () => {
-  const t = terminal({ statuses: [true] });
-  await t.go("done", testHint(1));
-  assert.deepEqual(t.calls, ["idle", "send"]);
-  assert.equal(t.f.calls.length, 1);
-});
-
-test("terminal seat, status done, probe says no or fails: the notice goes out as before, no receipt", async () => {
-  for (const v of [false, new Error("boom")]) {
-    const t = terminal({ statuses: [v] });
-    await t.go("done", testHint(1));
-    assert.deepEqual(t.calls, ["idle", "send"], "same send as before this change");
-    assert.equal(t.cursors[AGENT], 1);
-    assert.equal(t.f.calls.length, 0);
-    assert.ok(t.logs.some((l) => /wake test not confirmed/.test(l)));
+test("terminal seat through createSeatlink: a test hint changes nothing about the notice, makes no probe more than the base, no request, and one log line", async () => {
+  for (const [status, expected] of [["done", ["send"]], [null, ["idle", "send"]]]) {
+    const w = wiring();
+    const term = w.svc.seats.get("term");
+    assert.ok(term instanceof Seat && !term.wake, "a terminal seat has no receipter");
+    if (status) term.onStatus(status);
+    term.onHints([ordinary(1), testHint(2)]);
+    await w.drain();
+    assert.deepEqual(w.sent.filter((x) => x !== "mail"), ["prompt"], "the notice goes out once");
+    assert.deepEqual(w.probes, expected.filter((x) => x === "idle"), "exactly the probes the base makes");
+    assert.equal(w.f.calls.length, 0, "no request");
+    const lines = w.logs.filter((l) => /wake test/.test(l));
+    assert.deepEqual(lines, ["term: wake test not confirmed: only Orca bots can be confirmed, this agent runs in a terminal"]);
+    assert.ok(!w.logs.some((l) => l.includes(proofN(2)) || l.includes("wake-proof")));
   }
+  // an ordinary batch, or a forged one, logs nothing
+  const w = wiring();
+  const term = w.svc.seats.get("term");
+  term.onStatus("done");
+  term.onHints([ordinary(1), forged(2)]);
+  await w.drain();
+  assert.equal(w.logs.filter((l) => /wake test/.test(l)).length, 0);
+  // the hinted record never holds the id
+  const recs = [];
+  const w2 = wiring({ receipt: (k, x) => recs.push({ k, ...x }) });
+  w2.svc.seats.get("term").onHints([testHint(3), forged(4)]);
+  await w2.drain();
+  assert.ok(!JSON.stringify(recs).includes(proofN(3)) && !JSON.stringify(recs).includes(proofN(4)));
+  assert.deepEqual(recs.filter((r) => r.k === "hinted").map((r) => r.request_id), ["wake-proof", "wake-proof"]);
 });
 
-test("terminal seat, status done, a batch without a test: no probe at all", async () => {
-  const t = terminal();
-  await t.go("done", ordinary(1), forged(2));
-  assert.deepEqual(t.calls, ["send"]);
+test("a log line that throws never disturbs the terminal notice", async () => {
+  const w = wiring({ log: (l) => { if (/wake test/.test(l)) throw new Error("boom"); } });
+  const term = w.svc.seats.get("term");
+  term.onStatus("done");
+  term.onHints([testHint(1)]);
+  await w.drain();
+  assert.deepEqual(w.sent, ["prompt"]);
 });
 
 // ---- 3: the wiring through createSeatlink -----------------------------------------------------
 
-function wiring({ mode = "live", budget } = {}) {
+function wiring({ mode = "live", receipt = () => {}, log = () => {} } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "wake-wiring-"));
   const keyFile = path.join(dir, "host-key.jwk");
   fs.writeFileSync(keyFile, JSON.stringify(KEY.export({ format: "jwk" })), { mode: 0o600 });
   const f = recorder();
-  const logs = [], sent = [];
+  const logs = [], sent = [], probes = [];
   const orca = {
     async sendPrompt() { sent.push("prompt"); return { accepted: true }; },
-    async isIdle() { return true; },
+    async isIdle() { probes.push("idle"); return true; },
     async sendMail() { sent.push("mail"); return { accepted: true, verified: true, messageId: "m", requestId: "r" }; },
     async botChats() { return [{ id: "chat-home", home: true, homeOf: "owner" }]; },
     async agentShow(id) { return { orcaSessionId: id, places: [{ orcaSessionId: id, state: "done" }] }; },
@@ -180,24 +206,24 @@ function wiring({ mode = "live", budget } = {}) {
       seats: [
         { seat: "term", harness: "claude", mupot_agent_id: AGENT },
         { seat: "helper", harness: "claude", mupot_agent_id: AGENT2, delivery_kind: "bot", bot_id: BOT, bot_name: "helper", inbox_mode: "attached" },
+        { seat: "helper2", harness: "claude", mupot_agent_id: AGENT3, delivery_kind: "mail", mail_to: "orca_session_id:chat-two", inbox_mode: "attached" },
       ] }],
   };
   const svc = createSeatlink({
-    config, orca, log: (l) => logs.push(l), host: "box", fetchImpl: f.fetchImpl,
-    state: { getCursor: () => 0, setCursor() {}, receipt() {} },
+    config, orca, log: (l) => { logs.push(l); log(l); }, host: "box", fetchImpl: f.fetchImpl,
+    state: { getCursor: () => 0, setCursor() {}, receipt },
     registry: { lookup: () => ({ handle: "term_1", tabId: "t", leafId: "l" }), rebind: async () => null, seatForPane: () => null },
     herdrRunning: () => false, alerter: { alert() {}, clear() {} },
   });
   const drain = async () => { for (const s of svc.seats.values()) { await s.chain; await s.wake?.drain(); } };
-  return { svc, f, logs, sent, drain, dir };
+  return { svc, f, logs, sent, probes, drain, dir };
 }
 
-test("wiring: a bot seat and a terminal seat send to the configured address with tenant, host id and User-Agent", async () => {
+test("wiring: a bot seat and a mail seat send to the configured address with tenant, host id and User-Agent", async () => {
   const w = wiring();
-  const term = w.svc.seats.get("term"), helper = w.svc.seats.get("helper");
-  assert.ok(term instanceof Seat && helper instanceof BotSeat);
-  term.onStatus("done");
-  term.onHints([testHint(1)]);
+  const mail = w.svc.seats.get("helper2"), helper = w.svc.seats.get("helper");
+  assert.ok(mail instanceof BotSeat && helper instanceof BotSeat);
+  mail.onHints([testHint(1)]);
   helper.onHints([testHint(2)]);
   await w.drain();
   assert.equal(w.f.calls.length, 2);
@@ -210,37 +236,35 @@ test("wiring: a bot seat and a terminal seat send to the configured address with
     const bytes = Buffer.from(["seat-events-wake-receipt:v1", "acme-pot", HOST, c.body.agent_id, c.body.proof_id, c.body.message_id, String(c.body.seq), "idle", String(c.body.ts), c.body.nonce].join("\n"));
     assert.ok(crypto.verify(null, bytes, crypto.createPublicKey(KEY), Buffer.from(c.body.sig, "base64url")));
   }
-  assert.deepEqual(w.f.calls.map((c) => c.body.agent_id).sort(), [AGENT, AGENT2].sort());
+  assert.deepEqual(w.f.calls.map((c) => c.body.agent_id).sort(), [AGENT3, AGENT2].sort());
 });
 
 test("wiring: one set of used ids and one limit for the whole process, not per seat", async () => {
   const w = wiring();
-  const term = w.svc.seats.get("term"), helper = w.svc.seats.get("helper");
-  assert.equal(term.wake.claimed, helper.wake.claimed);
-  assert.equal(term.wake.budget, helper.wake.budget);
+  const mail = w.svc.seats.get("helper2"), helper = w.svc.seats.get("helper");
+  assert.equal(mail.wake.claimed, helper.wake.claimed);
+  assert.equal(mail.wake.budget, helper.wake.budget);
   // the same test id on two seats: one request
   helper.onHints([testHint(1, 7)]);
   await w.drain();
-  term.onStatus("done");
-  term.onHints([testHint(2, 7)]);
+  mail.onHints([testHint(2, 7)]);
   await w.drain();
   assert.equal(w.f.calls.length, 1);
-  // four different ones on the other seat make five; the sixth is not sent, and says so once
-  for (let i = 0; i < 5; i++) {
-    term.onStatus("done");
-    term.onHints([testHint(10 + i, 100 + i)]);
+  // fourteen different ones make fifteen; the sixteenth is not sent, and says so once
+  for (let i = 0; i < 15; i++) {
+    (i % 2 ? mail : helper).lastNoticeAt = null;
+    (i % 2 ? mail : helper).onHints([testHint(10 + i, 100 + i)]);
     await w.drain();
   }
-  assert.equal(w.f.calls.length, 5);
+  assert.equal(w.f.calls.length, 15);
   assert.equal(w.logs.filter((l) => /too many confirmations/.test(l)).length, 1);
 });
 
 test("wiring: a seat in observe mode sends nothing", async () => {
   const w = wiring({ mode: "observe" });
   for (const s of w.svc.seats.values()) assert.ok(!s.wake, "no receipter at all");
-  const term = w.svc.seats.get("term");
-  term.onStatus("done");
-  term.onHints([testHint(1)]);
+  w.svc.seats.get("term").onStatus("done");
+  w.svc.seats.get("term").onHints([testHint(1)]);
   w.svc.seats.get("helper").onHints([testHint(2)]);
   await w.drain();
   assert.equal(w.f.calls.length, 0);
@@ -253,9 +277,8 @@ test("wiring: stop() waits up to 2 seconds for a receipt on its way", async () =
   let release;
   const gate = new Promise((r) => (release = r));
   const calls = [];
-  const term = w.svc.seats.get("term");
+  const term = w.svc.seats.get("helper");
   term.wake = receipter({ fetchImpl: async (u, i) => { calls.push(1); await gate; return json(200); } });
-  term.onStatus("done");
   term.onHints([testHint(1)]);
   await term.chain;
   await new Promise((r) => setImmediate(r));
@@ -364,15 +387,10 @@ test("no host key: no request, one line with the reason", async () => {
 });
 
 test("the seat does not wait for the receipt: a request that never answers leaves the notice, the cursor and the chain done", async () => {
-  const t = terminal({ answer: () => new Promise(() => {}) });
-  t.seat.onStatus("done");
-  t.seat.onHints([testHint(1)]);
-  const done = await Promise.race([t.seat.chain.then(() => "chain"), new Promise((r) => setTimeout(() => r("waited"), 500))]);
-  assert.equal(done, "chain");
-  assert.equal(t.cursors[AGENT], 1);
-  assert.equal(t.f.calls.length, 1, "the request was started and is still out");
   const b = bot();
-  b.wake = b.seat.wake = receipter(recorder(() => new Promise(() => {})));
+  const g = recorder(() => new Promise(() => {}));
+  b.wake = b.seat.wake = receipter(g);
   b.seat.onHints([testHint(1)]);
   assert.equal(await Promise.race([b.seat.chain.then(() => "chain"), new Promise((r) => setTimeout(() => r("waited"), 500))]), "chain");
+  assert.equal(g.calls.length, 1, "the request was started and is still out");
 });

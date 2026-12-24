@@ -13,15 +13,19 @@ newer seatlink is refused with a plain message instead of being misread.
 ## [Unreleased]
 
 ### What changes for you
-- **Seatlink confirms a wake test.** mupot's "Test wake" button sends a test message; once seatlink has
-  passed its notice on while the agent was idle, it now sends a signed confirmation
-  (`POST /api/fleet/events/wake-receipt`), so a test no longer ends as failed when waking works. Nothing
-  is sent when idle is not certain, when the notice was refused, in observe mode, or for a remote bot.
-  The confirmation holds ids, a sequence number and a signature, never message text. REFERENCE.md
-  "Wake test confirmation" has the details. The log says in one line whether a test was confirmed.
-  Only mupot's own test sender counts, and a computer sends at most 5 confirmations in 10 minutes.
+- **Seatlink confirms a wake test for Orca bots and mail seats.** mupot's "Test wake" button sends a
+  test message; once seatlink has passed its notice on to an Orca bot (or a mail seat) whose chat was
+  idle, it sends a signed confirmation (`POST /api/fleet/events/wake-receipt`). Only Orca bots, and mail
+  seats through the state of their own chat, can be confirmed. For an agent that runs in a terminal the
+  test ends without a confirmation, although waking may work; the log says so in one line. Nothing is
+  sent when idle is not certain, when the notice was refused, in observe mode, or for a remote bot. The
+  confirmation holds ids, a sequence number and a signature, never message text. REFERENCE.md "Wake
+  test confirmation" has the details. Only mupot's own test sender counts, and a computer sends at most
+  15 confirmation requests in 10 minutes, so a person can test all agents of a computer one after the
+  other.
 - **`User-Agent: mupot-seatlink/<version>`** on the ticket request and the confirmation, so the server
-  can tell an old seatlink from one that can confirm a test.
+  can tell an old seatlink from one that can confirm a test. An older version sends no such
+  `User-Agent` on the ticket request.
 - **New grants without a restart (off unless you turn it on).** With `"grant_reload": true` at the top
   of `fleets.json`, the background service picks up a newly approved bot and drops a stopped one while
   it runs: no restart, no hand edit. It keeps asking mupot about local bots that are not woken yet,

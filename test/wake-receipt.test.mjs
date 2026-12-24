@@ -2,10 +2,9 @@ import { test } from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
-import { Seat } from "../lib/seat.mjs";
 import { BotSeat, formatBotNotice, WAKE_LOOK_MS } from "../lib/bot-seat.mjs";
 import { toHint } from "../lib/hints.mjs";
-import { canonicalWakeReceiptMessage, postWakeReceipt, makeWakeReceipter, proofIdOf, WAKE_RECEIPT_DOMAIN } from "../lib/wake-receipt.mjs";
+import { readSmall, canonicalWakeReceiptMessage, postWakeReceipt, makeWakeReceipter, proofIdOf, WAKE_RECEIPT_DOMAIN } from "../lib/wake-receipt.mjs";
 import { mintHostTicket } from "../lib/channel.mjs";
 import { makeOrca } from "../lib/orca.mjs";
 import { seatlinkVersion, userAgent } from "../lib/user-agent.mjs";
@@ -132,92 +131,34 @@ test("only a few KB of the answer are read", async () => {
   assert.ok(pulled <= 4096 + 4096, `pulled ${pulled}`);
 });
 
+test("the answer is bounded: one 1 MB chunk and many small chunks never keep more than 4096 bytes, and the stream is cancelled", async () => {
+  const readFrom = async (chunks) => {
+    let cancelled = false;
+    let i = 0;
+    const stream = new ReadableStream({ pull(c) { if (i < chunks.length) c.enqueue(chunks[i++]); else c.close(); }, cancel() { cancelled = true; } });
+    const res = new Response(stream, { status: 409 });
+    const realConcat = Buffer.concat;
+    let held = 0;
+    Buffer.concat = (list, ...rest) => { held = Math.max(held, list.reduce((n, b) => n + b.length, 0)); return realConcat.call(Buffer, list, ...rest); };
+    let kept;
+    try { kept = await readSmall(res); } finally { Buffer.concat = realConcat; }
+    assert.ok(held <= 4096, `kept ${held} bytes in memory`);
+    await new Promise((r) => setImmediate(r));
+    return { kept, cancelled };
+  };
+  const big = await readFrom([new Uint8Array(1024 * 1024).fill(97)]);
+  assert.equal(Buffer.byteLength(big.kept), 4096);
+  assert.ok(big.cancelled);
+  const small = await readFrom(Array.from({ length: 5000 }, () => new Uint8Array(10).fill(98)));
+  assert.equal(Buffer.byteLength(small.kept), 4096);
+  assert.ok(small.cancelled);
+});
+
 test("proofIdOf accepts only wake-proof:wprf_<32 hex> from mupot-onboarding", () => {
   const T = (request_id, from_agent = "mupot-onboarding") => ({ request_id, from_agent });
   assert.equal(proofIdOf(T(RID(PROOF))), PROOF);
   for (const bad of [PROOF, `wake-proof:wprf_${"A".repeat(32)}`, `wake-proof:wprf_${"a".repeat(31)}`, "wake-proof:other", null, `x wake-proof:${PROOF}`]) assert.equal(proofIdOf(T(bad)), null);
   for (const from of ["alpha", "mupot-onboarding2", "Mupot-Onboarding", "", null]) assert.equal(proofIdOf(T(RID(PROOF), from)), null, String(from));
-});
-
-// ---- terminal seat ----------------------------------------------------------------------
-
-function terminal({ idle = true, receipter } = {}) {
-  const logs = [], receipts = [], cursors = {}, calls = [];
-  const orca = {
-    async sendPrompt(h, text) { calls.push(["send", text]); return { accepted: true }; },
-    async isIdle() { calls.push(["idle"]); if (idle instanceof Error) throw idle; return idle; },
-  };
-  const f = recorder([json(200, {})]);
-  const wake = receipter ?? makeWakeReceipter({ api: "https://pot.example", tenant: "acme-pot", identity: () => ({ hostAgentId: HOST, key: KEY }), fetchImpl: f.fetchImpl, sleep: async () => {} });
-  const seat = new Seat({
-    spec: { seat: "term-seat", mupot_agent_id: AGENT },
-    fleet: "f", live: true, orca,
-    registry: { lookup: () => ({ handle: "term_1", tabId: "t", leafId: "l" }), rebind: async () => null },
-    receipt: (k, x) => receipts.push({ k, ...x }), setCursor: (a, s) => (cursors[a] = s), log: (l) => logs.push(l), wake,
-  });
-  return { seat, calls, logs, receipts, cursors, f, wake };
-}
-
-test("terminal seat: a notice typed after the done event gets a receipt, with the hint's id and seq", async () => {
-  const t = terminal();
-  t.seat.onStatus("done");
-  t.seat.onHints([hint(3), testHint(4)]);
-  await t.seat.chain; await t.wake.drain();
-  assert.equal(t.f.calls.length, 1);
-  assert.equal(t.f.calls[0].body.message_id, "msg-4");
-  assert.equal(t.f.calls[0].body.seq, 4);
-  assert.equal(t.f.calls[0].body.agent_id, AGENT);
-  assert.ok(t.logs.includes("term-seat: wake test confirmed"));
-});
-
-test("terminal seat: a probe that said idle gives a receipt; a failed or negative probe sends no notice and no receipt", async () => {
-  const ok = terminal({ idle: true });
-  ok.seat.onHints([testHint(4)]);
-  await ok.seat.chain; await ok.wake.drain();
-  assert.equal(ok.f.calls.length, 1);
-  for (const idle of [false, new Error("timeout")]) {
-    const t = terminal({ idle });
-    t.seat.onHints([testHint(4)]);
-    await t.seat.chain; await t.wake.drain();
-    assert.equal(t.calls.filter((c) => c[0] === "send").length, 0);
-    assert.equal(t.f.calls.length, 0);
-  }
-});
-
-test("terminal seat: a busy agent gets no receipt for the held notice; the one sent after done gets it", async () => {
-  const t = terminal();
-  t.seat.onStatus("working");
-  t.seat.onHints([testHint(4)]);
-  await t.seat.chain; await t.wake.drain();
-  assert.equal(t.f.calls.length, 0);
-  t.seat.onStatus("done");
-  await t.seat.chain; await t.wake.drain();
-  assert.equal(t.f.calls.length, 1);
-});
-
-test("terminal seat: a refused send gives no receipt; observe mode sends nothing", async () => {
-  const t = terminal();
-  t.seat.orca.sendPrompt = async () => ({ accepted: false });
-  t.seat.onStatus("done");
-  t.seat.onHints([testHint(4)]);
-  await t.seat.chain; await t.wake.drain();
-  assert.equal(t.f.calls.length, 0);
-  const o = terminal();
-  o.seat.live = false;
-  o.seat.onStatus("done");
-  o.seat.onHints([testHint(4)]);
-  await o.seat.chain; await o.wake.drain();
-  assert.equal(o.f.calls.length, 0);
-  assert.equal(o.calls.length, 0);
-});
-
-test("terminal seat: ordinary mail makes no request", async () => {
-  const t = terminal();
-  t.seat.onStatus("done");
-  t.seat.onHints([hint(1), hint(2)]);
-  await t.seat.chain; await t.wake.drain();
-  assert.equal(t.f.calls.length, 0);
-  assert.ok(!t.logs.some((l) => /wake test/.test(l)));
 });
 
 // ---- bot seat ---------------------------------------------------------------------------
@@ -404,7 +345,7 @@ test("observe mode: no look, no receipt", async () => {
 
 // ---- failure isolation ------------------------------------------------------------------
 
-test("when the new part throws, the notice still goes out and the cursor still moves (bot and terminal)", async () => {
+test("when the new part throws, the notice still goes out and the cursor still moves (bot)", async () => {
   const throwing = { testHints() { throw new Error("boom"); }, confirm() { throw new Error("boom"); } };
   const b = bot();
   b.seat.wake = throwing;
@@ -412,12 +353,6 @@ test("when the new part throws, the notice still goes out and the cursor still m
   await b.seat.chain;
   assert.equal(b.cursors[AGENT], 4);
   assert.ok(b.events.includes("send"));
-  const t = terminal({ receipter: throwing });
-  t.seat.onStatus("done");
-  t.seat.onHints([testHint(4)]);
-  await t.seat.chain;
-  assert.equal(t.cursors[AGENT], 4);
-  assert.equal(t.calls.filter((c) => c[0] === "send").length, 1);
   // a receipter whose confirm rejects asynchronously
   const b2 = bot();
   b2.seat.wake = { testHints: () => [{ proofId: PROOF, messageId: "m", seq: 4 }], confirm: () => Promise.reject(new Error("late boom")) };
@@ -444,26 +379,9 @@ test("no request id, proof id or body appears in a notice, a log line, or a rece
   const sent = b.orcaCalls.find((c) => c[0] === "sendMail")[1];
   const everything = JSON.stringify([sent, b.logs, b.receipts]);
   assert.ok(!everything.includes(PROOF) && !everything.includes(hex) && !everything.includes("wake-proof:"), everything);
-  const t = terminal();
-  t.seat.onStatus("done");
-  t.seat.onHints([testHint(4)]);
-  await t.seat.chain; await t.wake.drain();
-  const all2 = JSON.stringify([t.calls, t.logs, t.receipts]);
-  assert.ok(!all2.includes(PROOF) && !all2.includes(hex));
   const { body } = formatBotNotice("helper", AGENT, { count: 1, minSeq: 4, maxSeq: 4, ids: ["msg-4"], overflow: 0, dispatches: 0 }, [testHint(4)]);
   assert.ok(!body.includes(hex));
   assert.match(body, /Request id hashes \(sha256, 8 hex\): [0-9a-f]{8}/);
-});
-
-test("terminal seat: a delivery without proven idle sends no receipt (guess, timeout, failed probe)", async () => {
-  const t = terminal({ idle: false }); // the normal path holds the notice back
-  t.seat.onHints([testHint(4)]);
-  await t.seat.chain;
-  await t.seat.deliver({ handle: "term_1" }); // idleProven not given
-  await t.wake.drain();
-  assert.equal(t.calls.filter((c) => c[0] === "send").length, 1, "the notice itself is unchanged");
-  assert.equal(t.f.calls.length, 0);
-  assert.ok(t.logs.some((l) => /wake test not confirmed/.test(l)));
 });
 
 // ---- conversation text never leaves the orca wrapper ------------------------------------

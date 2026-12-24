@@ -198,11 +198,13 @@ default. Never run both; `seatlink doctor` warns if two could serve. To change l
 
 ### "Test wake" in mupot
 
-The **Test wake** button on an agent's page in mupot passes only when this computer confirms that it
-passed the notice on while the agent was idle. Seatlink sends that confirmation (ids and a signature,
-never message text) only when it is sure: the agent was idle just before the notice and Orca accepted
-the notice. If the agent was busy, its state could not be read, the bot is remote or the notice was
-refused, nothing is sent and the log says why. See REFERENCE.md "Wake test confirmation".
+The **Test wake** button on an agent's page in mupot can be confirmed only for an Orca bot (and for a
+mail seat, through the state of its own chat). Seatlink sends the confirmation (ids and a signature,
+never message text) only when it is sure: the bot's chat was idle just before the notice and Orca
+accepted the notice. If the chat was busy, its state could not be read, the bot is remote or the notice
+was refused, nothing is sent and the log says why. For an agent that runs in a terminal the test ends
+without a confirmation, although waking may work; the log says so. A computer sends at most 15
+confirmation requests in 10 minutes. See REFERENCE.md "Wake test confirmation".
 
 ## Update
 
