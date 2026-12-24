@@ -275,7 +275,8 @@ refuses to send without an explicit sender.
 ## Wake test confirmation
 
 The "Test wake" button on an agent's page in mupot sends a test message (a hint from mupot's own sender `mupot-onboarding`
-whose request id is `wake-proof:wprf_<32 hex>`; the same request id from any other sender is ordinary mail). Only an Orca bot (or a mail seat) can be confirmed. The test passes only if this computer then confirms, signed with its
+whose request id is `wake-proof:wprf_<32 hex>`; the same request id from any other sender is ordinary mail). Only a bot that follows its
+Home chat, and whose Home chat has an Orca run, can be confirmed (a bot seat, or a mail seat addressed to `bot:<id>`). The test passes only if this computer then confirms, signed with its
 host key, that it passed the notice on **while the agent's chat was idle**: seatlink sends
 `POST <origin>/api/fleet/events/wake-receipt` with `host_agent_id`, `agent_id`, `proof_id`,
 `message_id`, `seq`, `idle: true`, `ts`, `nonce` and `sig` (Ed25519 over
@@ -290,40 +291,53 @@ accepted:
   extra probe, no request), and the test ends without a confirmation, although waking may work. The log
   has one line without ids: `<seat>: wake test not confirmed: only Orca bots can be confirmed, this
   agent runs in a terminal`;
-- a **bot or mail seat** looks at the bot's Home chat (`orca bot chats`, then `orca agent show`;
-  the seat's `bot_chat`, or a mail seat's chat address, is read directly) right before it sends,
-  for a batch that holds a test message and only then. Only state `done` counts as idle. `working`,
-  `blocked`, `waiting`, an unknown value, a missing chat, an error, a look that takes over 5
-  seconds, or a remote bot (`bot_on`) means the notice goes out as usual and **no** confirmation is
-  sent. A paused bot refuses the mail, so none is sent either. Only a chat counts: an `orca agent show`
-  answer whose `kind` is not `chat` (at the top or in a place) cannot be told, so it is not idle;
+- a **seat that names its own chat** (`bot_chat`, or a mail seat with an `orca_session_id:` address)
+  **never confirms a test**, although waking may work: Orca has no answer that says such a chat is still
+  open, so it is not asked at all. The notice goes out as usual, and the log has
+  `<seat>: wake test not confirmed: this seat names its own chat; only a bot that follows its Home chat
+  can be confirmed`;
+- a **bot that follows its Home chat**: seatlink looks at that chat (`orca bot chats`, then `orca agent
+  show`) right before it sends, for a batch that holds a test message and only then. Only state `done`
+  counts as idle. `working`, `blocked`, `waiting`, an unknown value, a missing chat, an error, an answer
+  in a shape seatlink does not know, a look that takes over 5 seconds, or a remote bot (`bot_on`) means
+  the notice goes out as usual and **no** confirmation is sent. A paused bot refuses the mail, so none is
+  sent either. Only a chat counts: an `orca agent show` answer whose `kind` is not `chat` (at the top or
+  in a place) cannot be told, so it is not idle;
 - **the same chat must take the notice.** After Orca accepted the mail it names the mail's run
-  (`run_id`, which must agree with `to_handle`). Seatlink then asks the run's inbox (`orca
-  orchestration inbox`, 250 ms between questions, at most 15 questions, 10 seconds in all) until
-  the row of exactly this mail, addressed to exactly this run, says `handled: true`. After that it reads the
-  bot's chats and the run (`orca orchestration run-show`) once more. It confirms only if the Home chat
-  (or the seat's own chat) is still the one that was idle and still open, and the run did not change hands
-  since just before the look: the run belongs to a chat (`coordinator_handle` is exactly `null`; a string
-  means a terminal window owns it, and a missing field is not enough), and either `consumer_generation` is 1 and
-  `created_at` equals `updated_at`, or `updated_at` lies at least 2 whole seconds before the second of that
-  moment (Orca's `updated_at` is the same computer's wall clock in whole seconds). If the wall clock was stepped
-  during the proof (it differs by more than 1 second from a monotonic clock) there is no confirmation.
-  Anything missing, odd, unreadable, twice or too late means no confirmation, with one log line without ids:
-  `the bot's Home chat changed meanwhile` only when a readable answer shows another or a closed chat, and
-  `the bot's Home chat could not be read again` when it could not be read (no list, no Home chat, two Home
-  chats, an error). The second look at the chats is ended at once by a stop, and a fixed chat may need two
-  questions for it (`bot chats`, then `agent show`); both count towards the 15.
+  (`run_id`, which must agree with `to_handle`). A Home chat that has no run yet (it never coordinated a
+  worker) gets the mail addressed to the chat itself: the test then ends without a confirmation,
+  although the notice went out, and the log says so. With a run, seatlink asks these, one at a time:
+  1. the bot's chats, right away: the Home chat must still be the one that was idle, and open;
+  2. the run's inbox (`orca orchestration inbox`, 250 ms between questions) until the row of exactly this
+     mail, addressed to exactly this run, says `handled: true`;
+  3. the bot's chats again, and only when that answer is there the run (`orca orchestration run-show`).
+     Never both at once, so that a change back to the idle chat cannot fall between them.
+
+  These are at most 15 questions, and they end 10 seconds after the mail was accepted at the latest: each
+  question gets only the time that is left (and 5 seconds at most). It confirms only if the Home chat is
+  still the same and open both times, and the run did not change hands since just before the look: the run
+  belongs to a chat (`coordinator_handle` is exactly `null`; a string means a terminal window owns it, and
+  a missing field is not enough), and either `consumer_generation` is 1 and `created_at` equals
+  `updated_at`, or `updated_at` lies at least 2 whole seconds before the second of that moment (Orca's
+  `updated_at` is the same computer's wall clock in whole seconds). If the wall clock was stepped during
+  the proof (it differs by more than 1 second from a monotonic clock) there is no confirmation. Anything
+  missing, odd, unreadable, twice or too late means no confirmation, with one log line without ids:
+  `the bot's Home chat changed meanwhile` when a readable answer shows another or a closed chat or a
+  changed run, and `the bot's Home chat could not be read again` when the chats could not be read (no
+  list, no Home chat, two Home chats, an error). A stop ends the question that is out at once.
 
   **Why a test may end without a confirmation:** the confirmation comes some seconds after the mail
-  (about 3 to 4), because it waits until the chat took the notice. An agent that answers faster ends the test
+  (usually a few), because it waits until the chat took the notice. An agent that answers faster ends the test
   without a confirmation. That is a known limit, not a fault. The mail itself is sent exactly as before; none of this delays it, the cursor or the next
   notice.
 
   What this proves, and what it rests on: that the chat that was idle was the chat that took the notice,
-  not another one that became the Home chat meanwhile. It rests on how Orca moves a run when a Home chat
-  is replaced: in one step it hands the run to the new chat, raises `consumer_generation` by one and sets
-  `updated_at`, and only then drops mails (a dropped mail also reads as `handled`). If Orca changes
-  that, this check must be looked at again.
+  not another one that became the Home chat meanwhile. It rests on how the Orca version of today writes a
+  run's owner: its handle and its window are always written together, and every other change raises
+  `consumer_generation` and sets `updated_at` (mails are dropped only after that; a dropped mail also
+  reads as `handled`). Orca's public answers do not name the chat of a run. If a later version adds that
+  field, compare it directly; if Orca changes how it writes a run's owner, this check must be looked at
+  again.
 
 Observe mode sends nothing. At most one confirmation per test per process (the newest 200 test ids
 are remembered), and at most 15 confirmation requests in 10 minutes for the whole process, repeats

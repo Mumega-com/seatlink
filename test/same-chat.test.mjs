@@ -4,6 +4,7 @@
 // `bot chats`, `agent show`, `orchestration send`, `orchestration inbox` and `orchestration run-show`.
 // The clock is fake: every command takes `cmdMs`, every pause advances it. No test waits for real.
 import { test, mock } from "node:test";
+import { getEventListeners } from "node:events";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
@@ -26,7 +27,7 @@ const iso = (ms) => new Date(ms).toISOString().replace(/\.\d+Z$/, "Z");
 const json = (status, body) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 const HANG = Symbol("hang");
 
-function rig({ spec = {}, cmdMs = 500, world: w = {}, fetchAnswer = () => json(200, {}), hooks = {} } = {}) {
+function rig({ spec = {}, cmdMs = 500, world: w = {}, fetchAnswer = () => json(200, {}), hooks = {}, later = false } = {}) {
   let now = T0;
   let stepped = 0; // wall-clock steps the monotonic clock does not see
   const timers = [];
@@ -57,6 +58,15 @@ function rig({ spec = {}, cmdMs = 500, world: w = {}, fetchAnswer = () => json(2
   const chatList = () => world.chats ?? [{ id: world.H, title: MARK, home: true, homeOf: "owner", closed: false }, { id: "chat-old", title: MARK, home: false, homeOf: "owner", closed: true }];
   const ok = (result) => JSON.stringify({ ok: true, result });
   const exec = (cli, args, opts, cb) => {
+    if (!later) return answerNow(cli, args, opts, cb);
+    const what = args[1];
+    ev.push(`ask:${what}`);
+    // The list of chats answers later than the other commands, so two reads started together finish the run first.
+    let turns = what === "chats" ? 3 : 1;
+    const turn = () => (--turns ? setImmediate(turn) : answerNow(cli, args, opts, (...a) => { ev.push(`answer:${what}`); cb(...a); }));
+    setImmediate(turn);
+  };
+  const answerNow = (cli, args, opts, cb) => {
     const name = args[0] === "orchestration" ? `${args[0]} ${args[1]}` : `${args[0]} ${args[1]}`;
     const key = { "bot chats": "chats", "agent show": "show", "orchestration send": "send", "orchestration inbox": "inbox", "orchestration run-show": "run" }[name];
     cmds.push(key);
@@ -85,7 +95,7 @@ function rig({ spec = {}, cmdMs = 500, world: w = {}, fetchAnswer = () => json(2
       if (!world.omitRun) {
         m.run_id = world.runId;
         m.to_handle = world.toHandle ?? `run:${world.runId}`;
-      } else m.to_handle = args[args.indexOf("--to") + 1];
+      } else m.to_handle = world.toHandle ?? `orca_session_id:${world.H}`;
       return cb(null, ok({ message: m, mutation: { requestId: "rq1", replayed: false } }));
     }
     if (key === "inbox") {
@@ -125,7 +135,7 @@ function rig({ spec = {}, cmdMs = 500, world: w = {}, fetchAnswer = () => json(2
   };
   const go = async (...h) => { seat.onHints(h); await seat.chain; await wake.drain(); };
   const afterSend = () => cmds.slice(cmds.indexOf("send") + 1);
-  return { seat, world, cmds, ev, sends, logs, receipts, cursors, calls, wake, go, advance, afterSend, count, now: () => now, setNow: (t) => (now = t), step: (ms) => { now += ms; stepped += ms; } };
+  return { seat, orca, world, cmds, ev, sends, logs, receipts, cursors, calls, wake, go, advance, afterSend, count, now: () => now, setNow: (t) => (now = t), step: (ms) => { now += ms; stepped += ms; } };
 }
 
 const noReceipt = (r, why) => {
@@ -143,10 +153,10 @@ test("taken by the same Home chat, run unchanged: exactly one confirmation, sent
   const r = rig();
   await r.go(testHint(4));
   assert.equal(r.calls.length, 1);
-  assert.deepEqual(r.ev, ["chats", "show", "send", "inbox:false", "inbox:true", "chats", "run", "receipt"]);
+  assert.deepEqual(r.ev, ["chats", "show", "send", "chats", "inbox:false", "inbox:true", "chats", "run", "receipt"]);
   const iSend = r.ev.indexOf("send"), iHandled = r.ev.indexOf("inbox:true"), iReceipt = r.ev.indexOf("receipt");
   assert.ok(iSend > 0 && iHandled > iSend && iReceipt > iHandled, r.ev.join(","));
-  assert.ok(r.ev.slice(iHandled).includes("chats") && r.ev.slice(iHandled).includes("run"), "both reads come after the taking");
+  assert.deepEqual(r.ev.slice(iHandled + 1, iReceipt), ["chats", "run"], "both reads come after the taking, the chat first");
   assert.equal(r.ev.filter((e) => e === "receipt").length, 1);
   assert.ok(r.logs.includes("helper: wake test confirmed"));
   assert.equal(r.cursors[AGENT], 4);
@@ -279,11 +289,16 @@ test("an error or an odd answer of any command after the mail: none", async () =
     genZero: { world: { gen: 0 } },
     badTime: { world: { created: "yesterday", updated: "yesterday" } },
     fractionTime: { world: { gen: 2, updated: "2026-01-01T09:00:00.5Z" } },
-    chatsError: { hooks: { chats: (n) => (n >= 2 ? fail : undefined) } },
-    chatsTwoHomes: { hooks: { chats: (n, w) => { if (n >= 2) w.chats = [{ id: "chat-home", home: true, homeOf: "owner", closed: false }, { id: "chat-b", home: true, homeOf: "owner", closed: false }]; } } },
-    chatsClosed: { hooks: { chats: (n, w) => { if (n >= 2) w.chats = [{ id: "chat-home", home: true, homeOf: "owner", closed: true }]; } } },
-    chatsNoHome: { hooks: { chats: (n, w) => { if (n >= 2) w.chats = [{ id: "chat-home", home: false, homeOf: "owner", closed: false }]; } } },
-    chatsNotClosedField: { hooks: { chats: (n, w) => { if (n >= 2) w.chats = [{ id: "chat-home", home: true, homeOf: "owner" }]; } } },
+    chatsError: { hooks: { chats: (n) => (n >= 3 ? fail : undefined) } },
+    chatsTwoHomes: { hooks: { chats: (n, w) => { if (n >= 3) w.chats = [{ id: "chat-home", home: true, homeOf: "owner", closed: false }, { id: "chat-b", home: true, homeOf: "owner", closed: false }]; } } },
+    chatsClosed: { hooks: { chats: (n, w) => { if (n >= 3) w.chats = [{ id: "chat-home", home: true, homeOf: "owner", closed: true }]; } } },
+    chatsNoHome: { hooks: { chats: (n, w) => { if (n >= 3) w.chats = [{ id: "chat-home", home: false, homeOf: "owner", closed: false }]; } } },
+    chatsNotClosedField: { hooks: { chats: (n, w) => { if (n >= 3) w.chats = [{ id: "chat-home", home: true, homeOf: "owner" }]; } } },
+    firstLookError: { hooks: { chats: (n) => (n === 2 ? fail : undefined) } },
+    firstLookTwoHomes: { hooks: { chats: (n, w) => { if (n === 2) w.chats = [{ id: "chat-home", home: true, homeOf: "owner", closed: false }, { id: "chat-b", home: true, homeOf: "owner", closed: false }]; } } },
+    firstLookClosed: { hooks: { chats: (n, w) => { if (n === 2) w.chats = [{ id: "chat-home", home: true, homeOf: "owner", closed: true }]; } } },
+    firstLookNoHome: { hooks: { chats: (n, w) => { if (n === 2) w.chats = [{ id: "chat-home", home: false, homeOf: "owner", closed: false }]; } } },
+    firstLookNotClosedField: { hooks: { chats: (n, w) => { if (n === 2) w.chats = [{ id: "chat-home", home: true, homeOf: "owner" }]; } } },
   };
   for (const [name, c] of Object.entries(cases)) {
     const r = rig(c);
@@ -436,6 +451,7 @@ test("stop while a question is out and never answers: the proof ends at once, no
   const r = rig({ hooks: { inbox: () => HANG } });
   r.seat.onHints([testHint(4)]);
   await r.seat.chain;
+  await new Promise((x) => setImmediate(x)); // the look right after the mail answers first
   assert.equal(r.count.inbox, 1);
   let drained = false;
   const d = r.wake.drain().then(() => (drained = true));
@@ -473,45 +489,34 @@ test("the end of the wait in stop(): a receipt that never ends does not hold the
   }
 });
 
-// ---- a chat the seat names ---------------------------------------------------------------------------
+// ---- a chat the seat names: never confirmed, Orca is not asked ----------------------------------------
 
-test("a seat with its own bot_chat: that chat is H, it must still be open; the run rule is the same", async () => {
-  const spec = { bot_chat: "chat_9" };
-  const listed = (closed) => [{ id: "chat_9", home: false, homeOf: "owner", closed }];
-  const good = rig({ spec });
-  await good.go(testHint(4));
-  assert.equal(good.calls.length, 1, "not in the list: readable with agent show");
-  assert.ok(good.sends[0].includes("--chat"), "the --chat of such a seat is as it always was");
-  const open = rig({ spec, world: { chats: listed(false) } });
-  await open.go(testHint(4));
-  assert.equal(open.calls.length, 1);
-  const closed = rig({ spec, world: { chats: listed(true) } });
-  await closed.go(testHint(4));
-  noReceipt(closed, "closed");
-  const unreadable = rig({ spec, hooks: { show: (n, w) => { if (n >= 2) w.agentShowError = true; } } });
-  await unreadable.go(testHint(4));
-  noReceipt(unreadable, "unreadable after the taking");
-  const changed = rig({ spec, hooks: { send: (n, w) => { w.gen = 2; w.updated = iso(T0 + 300); } } });
-  await changed.go(testHint(4));
-  noReceipt(changed, "the run changed hands");
-  const noRun = rig({ spec, world: { omitRun: true } });
-  await noRun.go(testHint(4));
-  noReceipt(noRun, "no run named");
-  assert.deepEqual(noRun.afterSend(), []);
+const NAMED = "helper: wake test not confirmed: this seat names its own chat; only a bot that follows its Home chat can be confirmed";
+
+test("a seat that names its own chat (bot_chat, orca_session_id): the mail as ever, not one question to Orca, one log line", async () => {
+  for (const [name, spec] of Object.entries({
+    botChat: { bot_chat: "chat_9" },
+    session: { delivery_kind: "mail", mail_to: "orca_session_id:chat_7", bot_id: undefined },
+  })) {
+    const r = rig({ spec });
+    await r.go(testHint(4));
+    assert.deepEqual(r.cmds, ["send"], name);
+    assert.equal(r.calls.length, 0, name);
+    assert.equal(r.cursors[AGENT], 4, name);
+    assert.equal(r.receipts.filter((x) => x.k === "notified").length, 1, name);
+    assert.deepEqual(r.logs.filter((l) => /wake test/.test(l)), [NAMED], name);
+    const plain = rig({ spec });
+    await plain.go(hint(4));
+    const flags = (a) => a.filter((x) => x.startsWith("--") || x === "chat_9" || x === "orca_session_id:chat_7");
+    assert.deepEqual(flags(r.sends[0]), flags(plain.sends[0]), name);
+    assert.ok(!plain.logs.some((l) => /wake test/.test(l)), name);
+  }
 });
 
-test("a mail seat with orca_session_id:<id>: the same steps with that chat as H", async () => {
-  const spec = { delivery_kind: "mail", mail_to: "orca_session_id:chat_7", bot_id: undefined };
-  const good = rig({ spec });
-  await good.go(testHint(4));
-  assert.equal(good.calls.length, 1);
-  assert.ok(!good.cmds.includes("chats"), "no list of chats for a session address");
-  const noRun = rig({ spec, world: { omitRun: true } });
-  await noRun.go(testHint(4));
-  noReceipt(noRun, "no run named");
-  const changed = rig({ spec, hooks: { inbox: (n, w) => { if (n === 1) { w.gen = 4; w.updated = iso(T0 + 900); } } } });
-  await changed.go(testHint(4));
-  noReceipt(changed, "run changed hands");
+test("a seat that names its own chat, the mail refused: no line about the test", async () => {
+  const r = rig({ spec: { bot_chat: "chat_9" }, world: { sendAnswer: JSON.stringify({ ok: false, error: { code: "refused", message: "no" } }) } });
+  await r.go(testHint(4));
+  assert.ok(!r.logs.some((l) => /wake test/.test(l)));
 });
 
 test("a mail seat to a bot: follows the Home chat like a bot seat", async () => {
@@ -519,7 +524,7 @@ test("a mail seat to a bot: follows the Home chat like a bot seat", async () => 
   const r = rig({ spec });
   await r.go(testHint(4));
   assert.equal(r.calls.length, 1);
-  assert.ok(r.cmds.filter((c) => c === "chats").length === 2);
+  assert.equal(r.cmds.filter((c) => c === "chats").length, 3);
 });
 
 test("a remote bot: no confirmation and no question, as before", async () => {
@@ -579,9 +584,12 @@ test("log words: a readable answer with another or a closed chat says `changed m
     ["closed", { inbox: (n, w) => { if (n === 1) w.chats = [home({ closed: true })]; } }, changed],
     ["no Home", { inbox: (n, w) => { if (n === 1) w.chats = [{ id: "chat-x", home: false, homeOf: "owner", closed: false }]; } }, unread],
     ["two Homes", { inbox: (n, w) => { if (n === 1) w.chats = [home(), home({ id: "chat-2" })]; } }, unread],
-    ["no list", { chats: (n) => (n >= 2 ? { raw: raw({ chats: "x" }) } : undefined) }, unread],
-    ["unreadable", { chats: (n) => (n >= 2 ? { raw: "not json" } : undefined) }, unread],
-    ["error", { chats: (n) => (n >= 2 ? { fail: true } : undefined) }, unread],
+    ["no list", { chats: (n) => (n >= 3 ? { raw: raw({ chats: "x" }) } : undefined) }, unread],
+    ["unreadable", { chats: (n) => (n >= 3 ? { raw: "not json" } : undefined) }, unread],
+    ["error", { chats: (n) => (n >= 3 ? { fail: true } : undefined) }, unread],
+    ["first look: no list", { chats: (n) => (n === 2 ? { raw: raw({ chats: "x" }) } : undefined) }, unread],
+    ["first look: unreadable", { chats: (n) => (n === 2 ? { raw: "not json" } : undefined) }, unread],
+    ["first look: error", { chats: (n) => (n === 2 ? { fail: true } : undefined) }, unread],
   ];
   for (const [name, hooks, want] of cases) {
     const r = rig({ hooks });
@@ -591,10 +599,6 @@ test("log words: a readable answer with another or a closed chat says `changed m
     assert.match(line, want, name);
     assert.doesNotMatch(line, want === changed ? unread : changed, name);
   }
-  const fixed = rig({ spec: { bot_chat: "chat_9" }, hooks: { show: (n, w) => { if (n >= 2) w.agentShowError = true; } } });
-  await fixed.go(testHint(4));
-  noReceipt(fixed, "fixed chat unreadable");
-  assert.match(fixed.logs.join("\n"), unread);
 });
 
 // A real executable `orca`: the command named by HANG (its n-th call) writes its pid and never answers.
@@ -619,9 +623,11 @@ else process.exit(1);
   return cli;
 }
 
-for (const [name, hang, n, spec] of [
-  ["second look at the chats (`bot chats`)", "bot chats", 2, {}],
-  ["second look with `agent show` (a mail seat to a chat)", "agent show", 2, { delivery_kind: "mail", mail_to: "orca_session_id:chat_7", bot_id: undefined }],
+for (const [name, hang, n] of [
+  ["look right after the mail (`bot chats`)", "bot chats", 2],
+  ["inbox question (`orchestration inbox`)", "orchestration inbox", 1],
+  ["look after the taking (`bot chats`)", "bot chats", 3],
+  ["question about the run (`orchestration run-show`)", "orchestration run-show", 1],
 ]) {
   test(`stop during the ${name}: the real orca program is ended, not only ignored`, async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), "same-chat-"));
@@ -630,13 +636,13 @@ for (const [name, hang, n, spec] of [
       const calls = [];
       const wake = makeWakeReceipter({ api: "https://pot.example", tenant: "acme-pot", identity: () => ({ hostAgentId: HOST, key: KEY }), fetchImpl: async (u, i) => { calls.push(i); return json(200, {}); }, sleep: async () => {} });
       const seat = new BotSeat({
-        spec: { seat: "helper", mupot_agent_id: AGENT, delivery_kind: "bot", bot_id: BOT, inbox_mode: "attached", ...spec },
+        spec: { seat: "helper", mupot_agent_id: AGENT, delivery_kind: "bot", bot_id: BOT, inbox_mode: "attached" },
         fleet: "f", live: true, orca: makeOrca({ cli }), registry: { lookup: () => null }, receipt: () => {}, setCursor: () => {}, log: () => {}, wake,
       });
       seat.onHints([testHint(4)]);
       const pidFile = path.join(dir, "pid");
       for (let i = 0; i < 100 && !fs.existsSync(pidFile); i++) await new Promise((x) => setTimeout(x, 50));
-      assert.ok(fs.existsSync(pidFile), "the second look started");
+      assert.ok(fs.existsSync(pidFile), "the question started");
       const pid = Number(fs.readFileSync(pidFile, "utf8"));
       seat.stop();
       let alive = true;
@@ -653,21 +659,165 @@ for (const [name, hang, n, spec] of [
   });
 }
 
-test("a fixed chat that is read with two questions counts both: 15 stay the limit", async () => {
-  const spec = { bot_chat: "chat_9" };
-  const last = rig({ cmdMs: 10, spec, world: { inbox: (n) => [{ id: "msg_1", to: "run:run_1", handled: n >= 12 }] } });
+test("15 questions after the mail at the most: one look, up to 12 inbox questions, the chat and the run", async () => {
+  const row = (n) => ({ world: { inbox: (i) => [{ id: "msg_1", to: "run:run_1", handled: i >= n }] }, cmdMs: 10 });
+  const last = rig(row(12));
   await last.go(testHint(4));
   assert.equal(last.calls.length, 1, last.logs.join("\n"));
-  assert.equal(last.afterSend().length, 15, "12 inbox + bot chats + agent show + run-show");
-  const over = rig({ cmdMs: 10, spec, world: { inbox: (n) => [{ id: "msg_1", to: "run:run_1", handled: n >= 13 }] } });
+  assert.equal(last.afterSend().length, SAME_CHAT_QUESTIONS);
+  const over = rig(row(13));
   await over.go(testHint(4));
-  noReceipt(over, "the 13th inbox question would not leave room for the reads");
+  noReceipt(over, "a 13th inbox question would not leave room for the reads");
   assert.equal(over.count.inbox, 12);
-  assert.ok(over.afterSend().length <= SAME_CHAT_QUESTIONS);
-  const home = rig({ cmdMs: 10, world: { inbox: (n) => [{ id: "msg_1", to: "run:run_1", handled: n >= 13 }] } });
-  await home.go(testHint(4));
-  assert.equal(home.calls.length, 1, "following the Home chat needs one question less");
-  assert.equal(home.afterSend().length, 15);
+});
+
+// ---- the order of the two looks, and a Home chat that is changed back and forth ------------------------
+
+test("the order of the questions: one look before the first inbox question; after the taking the chat is answered before the run is asked", async () => {
+  const r = rig({ later: true });
+  r.seat.onHints([testHint(4)]);
+  await r.seat.chain;
+  await r.wake.drain();
+  assert.equal(r.calls.length, 1, r.logs.join("\n"));
+  const after = r.ev.slice(r.ev.indexOf("answer:send") + 1).filter((e) => /^(ask|answer):/.test(e));
+  assert.deepEqual(after, ["chats", "inbox", "inbox", "chats", "run-show"].flatMap((c) => [`ask:${c}`, `answer:${c}`]));
+});
+
+const OLD_RUN = { gen: 1, created: "2026-01-01T09:00:00Z", updated: "2026-01-01T09:00:00Z", runId: "run_old" };
+const oldChatTook = () => [{ id: "msg_1", to: "run:run_old", handled: true }];
+
+test("another chat took the notice and the change back lands between the two reads after the taking: none", async () => {
+  // The mail went to an older chat (its mailbox has not moved for long). The Home chat reads as the idle one again, and
+  // Orca hands the mailbox over while the chat is being read: a run read before that answer would look untouched.
+  const r = rig({ later: true, world: { ...OLD_RUN, inbox: oldChatTook }, hooks: { chats: (n, w) => { if (n === 3) { w.gen = 2; w.updated = iso(T0 + 2_000); } } } });
+  r.seat.onHints([testHint(4)]);
+  await r.seat.chain;
+  await r.wake.drain();
+  noReceipt(r, "moved during the reads");
+});
+
+test("the Home chat is another one only at the look right after the mail (the mailbox not handed over yet): none", async () => {
+  const r = rig({ world: { ...OLD_RUN, inbox: oldChatTook }, hooks: { chats: (n, w) => { w.H = n === 2 ? "chat-old" : "chat-home"; } } });
+  await r.go(testHint(4));
+  noReceipt(r, "first look");
+  assert.ok(r.logs.some((l) => /Home chat changed meanwhile/.test(l)));
+  assert.ok(!r.afterSend().includes("inbox"), "no further question");
+});
+
+test("replaced and adopted back before the first look, between the looks, or after the taking: none", async () => {
+  const back = (w) => { w.gen = 3; w.updated = iso(T0 + 1_500); };
+  const cases = {
+    beforeFirstLook: { send: (n, w) => back(w) },
+    betweenTheLooks: { inbox: (n, w) => { if (n === 1) back(w); } },
+    afterTheTaking: { chats: (n, w) => { if (n === 3) back(w); } },
+  };
+  for (const [name, hooks] of Object.entries(cases)) {
+    const r = rig({ hooks });
+    await r.go(testHint(4));
+    noReceipt(r, name);
+    assert.ok(r.logs.some((l) => /Home chat changed meanwhile/.test(l)), name);
+  }
+});
+
+test("generation 2 with created_at equal to updated_at, in the second of T0: that is not a run that never moved: none", async () => {
+  const r = rig({ world: { gen: 2, created: "2026-01-01T10:00:10Z", updated: "2026-01-01T10:00:10Z" } });
+  await r.go(testHint(4));
+  noReceipt(r, "generation 2");
+});
+
+// ---- shapes this code does not know -----------------------------------------------------------------
+
+test("any field that is read, missing or of another type: no confirmation and one log line", async () => {
+  const raw = (result) => JSON.stringify({ ok: true, result });
+  const GONE = Symbol("gone");
+  const set = (o, k, v) => { const c = { ...o }; if (v === GONE) delete c[k]; else c[k] = v; return c; };
+  const home = { id: "chat-home", home: true, homeOf: "owner", closed: false };
+  const other = { id: "chat-old", home: false, closed: true };
+  const place = { orcaSessionId: "chat-home", kind: "chat", state: "done" };
+  const shown = { orcaSessionId: "chat-home", kind: "chat", places: [place] };
+  const message = { id: "msg_1", run_id: "run_1", to_handle: "run:run_1", from_handle: "mupot-seatlink" };
+  const row = { id: "msg_1", to: "run:run_1", handled: true };
+  const run = { id: "run_1", consumer_generation: 1, coordinator_handle: null, created_at: "2026-01-01T09:00:00Z", updated_at: "2026-01-01T09:00:00Z" };
+  const at = (key, wanted, result) => ({ [key]: (n) => (wanted(n) ? { raw: raw(result) } : undefined) });
+  const table = [];
+  const add = (name, field, otherType, hooks) => {
+    table.push([`${name}.${field} missing`, hooks(GONE)]);
+    table.push([`${name}.${field} of another type`, hooks(otherType)]);
+  };
+  for (const n of [1, 2, 3]) {
+    const when = (i) => i === n;
+    add(`chats#${n}`, "chats", "x", (v) => at("chats", when, set({ chats: [home, other] }, "chats", v)));
+    for (const [f, o] of [["id", 7], ["home", "true"], ["homeOf", 1], ["closed", "false"]]) add(`chats#${n} Home`, f, o, (v) => at("chats", when, { chats: [set(home, f, v), other] }));
+    add(`chats#${n} other chat`, "home", "false", (v) => at("chats", when, { chats: [home, set(other, "home", v)] }));
+  }
+  for (const [f, o] of [["homeOf", 1], ["id", 7]]) add("chats second home entry", f, o, (v) => at("chats", (i) => i === 1, { chats: [home, set({ ...home, id: "b", homeOf: f === "id" ? "someone" : "owner" }, f, v)] }));
+  table.push(["no message id, and an inbox row with none", { ...at("send", () => true, { message: set(message, "id", GONE) }), ...at("inbox", () => true, { messages: [{ ...row, id: null }] }) }]);
+  for (const [f, o] of [["orcaSessionId", 7], ["kind", 7], ["places", "x"]]) add("agent show", f, o, (v) => at("show", () => true, set(shown, f, v)));
+  for (const [f, o] of [["orcaSessionId", 7], ["kind", 7], ["state", 7]]) add("agent show place", f, o, (v) => at("show", () => true, { ...shown, places: [set(place, f, v)] }));
+  add("send", "message", "x", (v) => at("send", () => true, set({ message }, "message", v)));
+  for (const [f, o] of [["id", 7], ["run_id", 7], ["to_handle", 7]]) add("send message", f, o, (v) => at("send", () => true, { message: set(message, f, v) }));
+  add("inbox", "messages", "x", (v) => at("inbox", () => true, set({ messages: [row] }, "messages", v)));
+  for (const [f, o] of [["id", 7], ["to", 7], ["handled", 1]]) add("inbox row", f, o, (v) => at("inbox", () => true, { messages: [set(row, f, v)] }));
+  add("run-show", "run", "x", (v) => at("run", () => true, set({ run }, "run", v)));
+  for (const [f, o] of [["id", 7], ["consumer_generation", "1"], ["coordinator_handle", false], ["created_at", 7], ["updated_at", 7]]) add("run", f, o, (v) => at("run", () => true, { run: set(run, f, v) }));
+  for (const address of ["run:run_2", "orca_session_id:chat-other", "bot:x", "term_1", ""]) {
+    table.push([`send to_handle ${address || "empty"}`, at("send", () => true, { message: { ...message, to_handle: address } })]);
+  }
+  for (const [name, hooks] of table) {
+    const r = rig({ cmdMs: 10, hooks });
+    await r.go(testHint(4));
+    assert.equal(r.calls.length, 0, name);
+    const lines = r.logs.filter((l) => /wake test/.test(l));
+    assert.equal(lines.length, 1, `${name}: ${r.logs.join(" | ")}`);
+    assert.match(lines[0], /wake test not confirmed: /, name);
+  }
+  // the same shapes, untouched, confirm: each row of the table differs in one field only
+  const good = rig({ cmdMs: 10, hooks: { ...at("chats", () => true, { chats: [home, other] }), ...at("show", () => true, shown), ...at("send", () => true, { message }), ...at("inbox", () => true, { messages: [row] }), ...at("run", () => true, { run }) } });
+  await good.go(testHint(4));
+  assert.equal(good.calls.length, 1, good.logs.join("\n"));
+});
+
+test("the bot's Home chat has no run yet (Orca addresses the chat itself): none, and the log says why in plain words", async () => {
+  const r = rig({ world: { omitRun: true } });
+  await r.go(testHint(4));
+  noReceipt(r, "no run yet");
+  assert.deepEqual(r.logs.filter((l) => /wake test/.test(l)), ["helper: wake test not confirmed: the bot's Home chat has no Orca run yet, so Orca addressed the mail to the chat itself; the notice went out, but this test cannot be confirmed"]);
+  assert.deepEqual(r.afterSend(), []);
+});
+
+// ---- the stop signal and the time limit ------------------------------------------------------------
+
+test("40 proofs leave no listener on the seat's stop signal", async () => {
+  const r = rig({ cmdMs: 1, world: { inbox: () => [{ id: "msg_1", to: "run:run_1", handled: true }] } });
+  const res = { runId: "run_1", toHandle: "run:run_1", messageId: "msg_1" };
+  for (let i = 0; i < 40; i++) {
+    const out = await r.seat.proveSameChat({ t0: r.now(), p0: r.now() - T0, chatId: "chat-home", res: i % 2 ? res : { ...res, toHandle: "x" }, acceptedAt: r.now() });
+    assert.equal(out.ok, Boolean(i % 2), out.why);
+  }
+  assert.equal(getEventListeners(r.seat.ac.signal, "abort").length, 0);
+});
+
+test("the pause between two inbox questions never runs past the end of the time limit", async () => {
+  const r = rig({ world: { inbox: () => [{ id: "msg_1", to: "run:run_1", handled: false }] } });
+  const slept = [];
+  r.seat.sameChatMs = 1_100; // the look right after the mail and the first inbox question take 500 ms each
+  r.seat.sleep = async (ms) => { slept.push(ms); r.setNow(r.now() + ms); };
+  await r.go(testHint(4));
+  noReceipt(r, "time is up");
+  assert.deepEqual(slept, [100]);
+});
+
+test("no question after the mail gets more time than is left of the 10 seconds, or more than 5 of them", async () => {
+  const r = rig({ cmdMs: 2_000, world: { inbox: (n) => [{ id: "msg_1", to: "run:run_1", handled: n >= 2 }] } });
+  const given = [];
+  const ask = { chats: r.orca.botChats, inbox: r.orca.inboxRows, run: r.orca.runShow };
+  const acceptedAt = T0 + 3 * 2_000; // the look (two commands) and the mail
+  r.orca.botChats = (bot, ms, signal) => { if (ms !== undefined) given.push([r.now(), ms]); return ask.chats(bot, ms, signal); };
+  r.orca.inboxRows = (h, o) => { given.push([r.now(), o.timeoutMs]); return ask.inbox(h, o); };
+  r.orca.runShow = (id, o) => { given.push([r.now(), o.timeoutMs]); return ask.run(id, o); };
+  await r.go(testHint(4));
+  assert.equal(given.length >= 4, true, r.logs.join("\n"));
+  for (const [at, ms] of given) assert.equal(ms, Math.min(5_000, acceptedAt + SAME_CHAT_MS - at), `asked at +${at - acceptedAt}`);
 });
 
 // ---- the wrappers ---------------------------------------------------------------------------------------

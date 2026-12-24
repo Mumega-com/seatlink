@@ -210,7 +210,7 @@ function wiring({ mode = "live", receipt = () => {}, log = () => {} } = {}) {
       seats: [
         { seat: "term", harness: "claude", mupot_agent_id: AGENT },
         { seat: "helper", harness: "claude", mupot_agent_id: AGENT2, delivery_kind: "bot", bot_id: BOT, bot_name: "helper", inbox_mode: "attached" },
-        { seat: "helper2", harness: "claude", mupot_agent_id: AGENT3, delivery_kind: "mail", mail_to: "orca_session_id:chat-two", inbox_mode: "attached" },
+        { seat: "helper2", harness: "claude", mupot_agent_id: AGENT3, delivery_kind: "mail", mail_to: "bot:helper-two", inbox_mode: "attached" },
       ] }],
   };
   const svc = createSeatlink({

@@ -16,19 +16,25 @@ newer seatlink is refused with a plain message instead of being misread.
 - **A wake test is confirmed only when the same chat that was idle took the notice.** Before, the
   confirmation looked at the bot's Home chat, but the mail went to the bot and Orca chose the Home
   chat itself, so a Home chat replaced in between could be confirmed for the wrong chat. Now, after
-  Orca accepts the mail, seatlink waits (10 seconds at most, 15 questions at most) until Orca says the
-  mail was taken, and confirms only if the Home chat and the mailbox did not change hands meanwhile.
+  Orca accepts the mail, seatlink looks at the Home chat again, waits until Orca says the mail was taken,
+  then reads the Home chat and, after that answer, the mailbox (at most 15 questions, ending 10 seconds
+  after the mail at the latest), and confirms only if neither changed hands meanwhile.
   Otherwise the log says in one line that the test was not confirmed. The mail itself, the cursor and the
   next notice are not delayed. This rests on how Orca moves a mailbox when a Home chat is replaced; see
   REFERENCE.md "Wake test confirmation". A chat whose kind is not `chat` is never counted as idle. The run must belong to a chat
   (`coordinator_handle` exactly `null`), its last change must lie at least 2 seconds before the look, and a
   stepped wall clock gives no confirmation. The log tells "changed meanwhile" from "could not be read
-  again". A stop ends the second look at once. The confirmation comes about 3 to 4 seconds after the mail;
+  again". A stop ends the question that is out at once. This rests on how today's Orca writes the owner of
+  a mailbox; its public answers do not name the chat of a run. The confirmation comes a few seconds after the mail;
   an agent that answers faster ends the test without one (a known limit).
-- **Seatlink confirms a wake test for Orca bots and mail seats.** mupot's "Test wake" button sends a
-  test message; once seatlink has passed its notice on to an Orca bot (or a mail seat) whose chat was
-  idle, it sends a signed confirmation (`POST /api/fleet/events/wake-receipt`). Only Orca bots, and mail
-  seats through the state of their own chat, can be confirmed. For an agent that runs in a terminal the
+- **Only a bot that follows its Home chat, with an Orca run, can be confirmed.** A seat that names its own
+  chat (`bot_chat`, or an `orca_session_id:` address) is never confirmed and Orca is not asked about it. A
+  bot whose Home chat never coordinated a worker has no run yet: its test also ends without a
+  confirmation, although waking works. The log says which.
+- **Seatlink confirms a wake test for Orca bots.** mupot's "Test wake" button sends a
+  test message; once seatlink has passed its notice on to an Orca bot whose chat was
+  idle, it sends a signed confirmation (`POST /api/fleet/events/wake-receipt`). Only Orca bots can be
+  confirmed (see above). For an agent that runs in a terminal the
   test ends without a confirmation, although waking may work; the log says so in one line. Nothing is
   sent when idle is not certain, when the notice was refused, in observe mode, or for a remote bot. The
   confirmation holds ids, a sequence number and a signature, never message text. REFERENCE.md "Wake
