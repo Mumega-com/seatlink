@@ -276,15 +276,21 @@ refuses to send without an explicit sender.
 
 The "Test wake" button on an agent's page in mupot sends a test message (a hint from mupot's own sender `mupot-onboarding`
 whose request id is `wake-proof:wprf_<32 hex>`; the same request id from any other sender is ordinary mail). Only an Orca bot (or a mail seat) can be confirmed. The test passes only if this computer then confirms, signed with its
-host key, that it passed the notice on **while the agent's chat was idle**: seatlink sends
+host key, that it passed the notice on **while the agent's chat was idle** and that this chat got it: seatlink sends
 `POST <origin>/api/fleet/events/wake-receipt` with `host_agent_id`, `agent_id`, `proof_id`,
 `message_id`, `seq`, `idle: true`, `ts`, `nonce` and `sig` (Ed25519 over
 `seat-events-wake-receipt:v1`, tenant, host, agent, proof, message, seq, `idle`, ts, nonce, one per
 line). There is no message text in it, and the request id is never shown in a notice, a log line or a
 receipts file.
 
-It is sent only when seatlink knows the chat was idle right before the notice and the notice was
-accepted:
+A bot or mail seat with mail type `question` (`mail_type` or `bot_mail_type`) is **never confirmed**: when a bot
+hands such a question on to another of its chats, Orca can put the number of the first mail into the new delivery
+line, so that line does not prove which chat got the notice. The notice goes out as for any other seat (the look
+before it included), and the log has one line: `<seat>: wake test not confirmed: a seat with mail type question
+cannot be confirmed`. Use `handoff` (the default) or `status` for a seat that should pass the test.
+
+It is sent only when seatlink knows the chat was idle right before the notice, the notice was accepted,
+and then the conversation of that same chat shows it:
 
 - a **terminal seat never confirms a test.** Its notice goes out exactly as without this feature (no
   extra probe, no request), and the test ends without a confirmation, although waking may work. The log
@@ -295,7 +301,35 @@ accepted:
   for a batch that holds a test message and only then. Only state `done` counts as idle. `working`,
   `blocked`, `waiting`, an unknown value, a missing chat, an error, a look that takes over 5
   seconds, or a remote bot (`bot_on`) means the notice goes out as usual and **no** confirmation is
-  sent. A paused bot refuses the mail, so none is sent either.
+  sent. A paused bot refuses the mail, so none is sent either;
+- **that chat must show the notice.** Orca gives every mail a number (`msg_` and 12 hex digits) at the
+  moment it accepts it, and nobody knows it before. When Orca hands a mail to a chat it adds its own line
+  to the message the chat receives: `[Reply: orca orchestration reply --id <number> --body '...']`, or
+  with `--from <address>` before `--body` for a mail addressed to the chat itself (the command name
+  `orca` can be another one on some computers). After the accepted mail, seatlink reads the chat that was
+  idle (`orca agent read <chat> --limit 20`) until one of the newest entries is a message of role `user`
+  with a line that begins with exactly that form for this number. The number anywhere else (in the
+  payload, in a sentence, in another line, in something the agent wrote) does not count, and neither does
+  any other chat. Which chat is Home meanwhile makes no difference.
+
+  **What seatlink reads, and what it keeps.** Only for a wake test, only the one chat that was idle, only
+  its newest 20 entries, at most 15 times within 10 seconds of the accepted mail (500 ms between
+  questions), read-only; reading never starts an agent. Each answer is looked through for that one line
+  and dropped: no text of a conversation is kept, logged or sent anywhere. An answer that cannot be read
+  (an error, too late, larger than 2 MiB, or a shape seatlink does not know) is asked again. If the chat
+  never shows the notice there is no confirmation and one log line without ids: `the chat did not show
+  the notice in time`, or `the chat could not be read`. Orca can also hand a chat only a count of waiting
+  messages, without its delivery line; then the test ends without a confirmation too.
+
+  **What stays unconfirmed:** a chat that was not idle, an agent in a terminal, a remote bot, an agent
+  that answers before its chat shows the message, and a notice that shows only after more than 10
+  seconds. The confirmation comes later than the mail itself, so a very quick answer can end the test
+  first. The mail, the cursor and the next notice never wait for any of this.
+
+  **What is left.** Someone (a person or another agent) who copies Orca's whole delivery line for this
+  number out of another chat into the idle chat within those ten seconds would count. A confirmation
+  gives nobody any access; it only says on a page that waking works. If Orca later marks a delivered
+  mail with a field of its own in this answer, seatlink should compare that field instead.
 
 Observe mode sends nothing. At most one confirmation per test per process (the newest 200 test ids
 are remembered), and at most 15 confirmation requests in 10 minutes for the whole process, repeats
@@ -307,7 +341,7 @@ A failure of this part never repeats or loses a notice and never moves the curso
 holds a test message the look at the chat of a bot seat may delay the notice by up to 5 seconds; any
 other batch is not delayed. The
 seat does not wait for the confirmation, and stopping the service waits for one on its way for 2
-seconds at most. The log has one line
+seconds at most; a stop ends the reading of the chat at once, with no confirmation. The log has one line
 per test: confirmed, or not confirmed with the reason. `seatlink doctor` does not report it (no
 obvious place for it).
 

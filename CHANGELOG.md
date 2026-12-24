@@ -16,7 +16,11 @@ newer seatlink is refused with a plain message instead of being misread.
 - **Seatlink confirms a wake test for Orca bots and mail seats.** mupot's "Test wake" button sends a
   test message; once seatlink has passed its notice on to an Orca bot (or a mail seat) whose chat was
   idle, it sends a signed confirmation (`POST /api/fleet/events/wake-receipt`). Only Orca bots, and mail
-  seats through the state of their own chat, can be confirmed. For an agent that runs in a terminal the
+  seats through the state of their own chat, can be confirmed; a seat with mail type `question` is not. The chat must also show the notice: after
+  Orca accepts it, seatlink reads the newest 20 entries of that one chat (only for a wake test, at most 15
+  times within 10 seconds, read-only) and looks for Orca's own delivery line with the number of its
+  message. It keeps and logs no text. A chat that is busy, an agent that answers before its chat shows
+  the message, or more than 10 seconds mean no confirmation. For an agent that runs in a terminal the
   test ends without a confirmation, although waking may work; the log says so in one line. Nothing is
   sent when idle is not certain, when the notice was refused, in observe mode, or for a remote bot. The
   confirmation holds ids, a sequence number and a signature, never message text. REFERENCE.md "Wake
@@ -56,6 +60,15 @@ newer seatlink is refused with a plain message instead of being misread.
   for other local tools to read: new keys may appear in any release, and any removal, rename or change of
   meaning is called out here in its own **Breaking** line. REFERENCE.md "Local status files" says exactly
   what readers may rely on. No file changes in this release.
+
+### Fixed
+- **A large answer to a confirmation is no longer copied whole.** When the server answers a wake
+  confirmation with a large body, seatlink now cuts the part it keeps (4096 bytes) before copying it, instead
+  of copying it first.
+- **The pid 1 test in the serve-lock tests no longer depends on the computer.** It assumed `kill(1, 0)`
+  answers EPERM and that `/proc/1/stat` can be read; on a computer where seatlink runs as root, or `/proc`
+  hides other users' processes, it failed. It now uses a made-up pid with a fixed start time. The lock
+  code itself is unchanged.
 
 ## [0.2.6] — 2026-12-14
 

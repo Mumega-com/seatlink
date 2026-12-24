@@ -52,7 +52,8 @@ function bot({ chatsReply, receipterOpts = {} } = {}) {
   const logs = [], orcaCalls = [];
   const f = recorder();
   const orca = {
-    async sendMail() { orcaCalls.push("sendMail"); return { accepted: true, verified: true, messageId: "m", requestId: "r" }; },
+    async sendMail() { orcaCalls.push("sendMail"); return { accepted: true, verified: true, messageId: "msg_0123456789ab", requestId: "r" }; },
+    async chatGotMail() { return true; },
     async botChats() { orcaCalls.push("botChats"); return [{ id: "chat-home", home: true, homeOf: "owner" }]; },
     async agentShow(id) { orcaCalls.push("agentShow"); return { orcaSessionId: id, places: [{ orcaSessionId: id, state: "done" }] }; },
   };
@@ -196,7 +197,8 @@ function wiring({ mode = "live", receipt = () => {}, log = () => {} } = {}) {
   const orca = {
     async sendPrompt() { sent.push("prompt"); return { accepted: true }; },
     async isIdle() { probes.push("idle"); return true; },
-    async sendMail() { sent.push("mail"); return { accepted: true, verified: true, messageId: "m", requestId: "r" }; },
+    async sendMail() { sent.push("mail"); return { accepted: true, verified: true, messageId: "msg_0123456789ab", requestId: "r" }; },
+    async chatGotMail() { return true; },
     async botChats() { return [{ id: "chat-home", home: true, homeOf: "owner" }]; },
     async agentShow(id) { return { orcaSessionId: id, places: [{ orcaSessionId: id, state: "done" }] }; },
   };
@@ -392,5 +394,6 @@ test("the seat does not wait for the receipt: a request that never answers leave
   b.wake = b.seat.wake = receipter(g);
   b.seat.onHints([testHint(1)]);
   assert.equal(await Promise.race([b.seat.chain.then(() => "chain"), new Promise((r) => setTimeout(() => r("waited"), 500))]), "chain");
+  for (let i = 0; i < 50 && !g.calls.length; i++) await new Promise((r) => setTimeout(r, 10)); // the look for the notice in the chat runs first, on its own
   assert.equal(g.calls.length, 1, "the request was started and is still out");
 });

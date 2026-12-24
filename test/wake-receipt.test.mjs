@@ -174,10 +174,11 @@ function bot({ spec = {}, chats, show, send, wakeLookMs = 200, fetchAnswers = [j
     async sendMail(args) {
       events.push("send");
       orcaCalls.push(["sendMail", args]);
-      return send ? send(args) : { accepted: true, verified: true, messageId: "msg_1", requestId: "r1" };
+      return send ? send(args) : { accepted: true, verified: true, messageId: "msg_0123456789ab", requestId: "r1" };
     },
     async botChats(b) { events.push("look"); orcaCalls.push(["botChats", b]); return chats ? chats() : [{ id: "chat-home", home: true, homeOf: "owner" }, { id: "chat-other", home: false }]; },
     async agentShow(id) { orcaCalls.push(["agentShow", id]); return show ? show(id) : shown(id, ["done"]); },
+    async chatGotMail(id, mail) { orcaCalls.push(["chatGotMail", id, mail]); return true; },
   };
   const fetchImpl = async (u, i) => { events.push("receipt"); return f.fetchImpl(u, i); };
   const wake = makeWakeReceipter({ api: "https://pot.example", tenant: "acme-pot", identity: () => ({ hostAgentId: HOST, key: KEY }), fetchImpl, sleep: async () => {} });
