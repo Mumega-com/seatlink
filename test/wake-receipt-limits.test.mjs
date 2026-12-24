@@ -56,7 +56,7 @@ function bot({ chatsReply, receipterOpts = {} } = {}) {
     async botChats() { orcaCalls.push("botChats"); return [{ id: "chat-home", home: true, homeOf: "owner", closed: false }]; },
     async agentShow(id) { orcaCalls.push("agentShow"); return { orcaSessionId: id, kind: "chat", places: [{ orcaSessionId: id, kind: "chat", state: "done" }] }; },
     async inboxRows() { orcaCalls.push("inboxRows"); return { messages: [{ id: "msg_1", to: "run:run_1", handled: true }] }; },
-    async runShow(id) { orcaCalls.push("runShow"); return { id, consumer_generation: 1, created_at: "2026-01-01T10:00:00Z", updated_at: "2026-01-01T10:00:00Z" }; },
+    async runShow(id) { orcaCalls.push("runShow"); return { id, consumer_generation: 1, coordinator_handle: null, created_at: "2026-01-01T10:00:00Z", updated_at: "2026-01-01T10:00:00Z" }; },
   };
   const wake = receipter(f, receipterOpts);
   const seat = new BotSeat({
@@ -202,7 +202,7 @@ function wiring({ mode = "live", receipt = () => {}, log = () => {} } = {}) {
     async botChats() { return [{ id: "chat-home", home: true, homeOf: "owner", closed: false }]; },
     async agentShow(id) { return { orcaSessionId: id, kind: "chat", places: [{ orcaSessionId: id, kind: "chat", state: "done" }] }; },
     async inboxRows() { return { messages: [{ id: "msg_1", to: "run:run_1", handled: true }] }; },
-    async runShow(id) { return { id, consumer_generation: 1, created_at: "2026-01-01T10:00:00Z", updated_at: "2026-01-01T10:00:00Z" }; },
+    async runShow(id) { return { id, consumer_generation: 1, coordinator_handle: null, created_at: "2026-01-01T10:00:00Z", updated_at: "2026-01-01T10:00:00Z" }; },
   };
   const config = {
     mupot_api_url: "https://pot.example", mupot_tenant: "acme-pot",

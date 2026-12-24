@@ -303,10 +303,20 @@ accepted:
   the row of exactly this mail, addressed to exactly this run, says `handled: true`. After that it reads the
   bot's chats and the run (`orca orchestration run-show`) once more. It confirms only if the Home chat
   (or the seat's own chat) is still the one that was idle and still open, and the run did not change hands
-  since just before the look: either `consumer_generation` is 1 and `created_at` equals `updated_at`, or `updated_at`
-  lies in a whole second before the second of that moment. Anything missing, odd, unreadable, twice or too late
-  means no confirmation, with one log line without ids (for example `the bot's Home chat changed
-  meanwhile`). The mail itself is sent exactly as before; none of this delays it, the cursor or the next
+  since just before the look: the run belongs to a chat (`coordinator_handle` is exactly `null`; a string
+  means a terminal window owns it, and a missing field is not enough), and either `consumer_generation` is 1 and
+  `created_at` equals `updated_at`, or `updated_at` lies at least 2 whole seconds before the second of that
+  moment (Orca's `updated_at` is the same computer's wall clock in whole seconds). If the wall clock was stepped
+  during the proof (it differs by more than 1 second from a monotonic clock) there is no confirmation.
+  Anything missing, odd, unreadable, twice or too late means no confirmation, with one log line without ids:
+  `the bot's Home chat changed meanwhile` only when a readable answer shows another or a closed chat, and
+  `the bot's Home chat could not be read again` when it could not be read (no list, no Home chat, two Home
+  chats, an error). The second look at the chats is ended at once by a stop, and a fixed chat may need two
+  questions for it (`bot chats`, then `agent show`); both count towards the 15.
+
+  **Why a test may end without a confirmation:** the confirmation comes some seconds after the mail
+  (about 3 to 4), because it waits until the chat took the notice. An agent that answers faster ends the test
+  without a confirmation. That is a known limit, not a fault. The mail itself is sent exactly as before; none of this delays it, the cursor or the next
   notice.
 
   What this proves, and what it rests on: that the chat that was idle was the chat that took the notice,

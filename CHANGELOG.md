@@ -20,7 +20,11 @@ newer seatlink is refused with a plain message instead of being misread.
   mail was taken, and confirms only if the Home chat and the mailbox did not change hands meanwhile.
   Otherwise the log says in one line that the test was not confirmed. The mail itself, the cursor and the
   next notice are not delayed. This rests on how Orca moves a mailbox when a Home chat is replaced; see
-  REFERENCE.md "Wake test confirmation". A chat whose kind is not `chat` is never counted as idle.
+  REFERENCE.md "Wake test confirmation". A chat whose kind is not `chat` is never counted as idle. The run must belong to a chat
+  (`coordinator_handle` exactly `null`), its last change must lie at least 2 seconds before the look, and a
+  stepped wall clock gives no confirmation. The log tells "changed meanwhile" from "could not be read
+  again". A stop ends the second look at once. The confirmation comes about 3 to 4 seconds after the mail;
+  an agent that answers faster ends the test without one (a known limit).
 - **Seatlink confirms a wake test for Orca bots and mail seats.** mupot's "Test wake" button sends a
   test message; once seatlink has passed its notice on to an Orca bot (or a mail seat) whose chat was
   idle, it sends a signed confirmation (`POST /api/fleet/events/wake-receipt`). Only Orca bots, and mail

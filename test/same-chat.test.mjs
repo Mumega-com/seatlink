@@ -28,6 +28,7 @@ const HANG = Symbol("hang");
 
 function rig({ spec = {}, cmdMs = 500, world: w = {}, fetchAnswer = () => json(200, {}), hooks = {} } = {}) {
   let now = T0;
+  let stepped = 0; // wall-clock steps the monotonic clock does not see
   const timers = [];
   const cmds = []; // command names, in order
   const ev = []; // what happened, in order
@@ -45,6 +46,7 @@ function rig({ spec = {}, cmdMs = 500, world: w = {}, fetchAnswer = () => json(2
     toHandle: undefined, // default `run:<runId>`
     omitRun: false,
     gen: 1,
+    handle: null, // coordinator_handle of the run: null for a chat, a string for a terminal window
     created: "2026-01-01T09:00:00Z",
     updated: "2026-01-01T09:00:00Z",
     runShowAnswer: null,
@@ -94,7 +96,7 @@ function rig({ spec = {}, cmdMs = 500, world: w = {}, fetchAnswer = () => json(2
     if (key === "run") {
       ev.push("run");
       if (world.runShowAnswer) return cb(null, world.runShowAnswer);
-      return cb(null, ok({ run: { id: world.runId, objective: MARK, coordinator_handle: null, consumer_generation: world.gen, legacy: 0, created_at: world.created, updated_at: world.updated } }));
+      return cb(null, ok({ run: { id: world.runId, objective: MARK, coordinator_handle: world.handle, consumer_generation: world.gen, legacy: 0, created_at: world.created, updated_at: world.updated } }));
     }
     cb(new Error("unexpected command"), "");
   };
@@ -110,6 +112,7 @@ function rig({ spec = {}, cmdMs = 500, world: w = {}, fetchAnswer = () => json(2
     fleet: "f", live: true, orca, registry: { lookup: () => null },
     receipt: (k, x) => receipts.push({ k, ...x }), setCursor: (a, s) => (cursors[a] = s), log: (l) => logs.push(l), wake, wakeLookMs: 5_000,
     clock: () => now,
+    perf: () => now - T0 - stepped,
     sleep: async (ms) => { now += ms; },
     setTimer: (fn, ms) => { const t = { fn, at: now + ms }; timers.push(t); return t; },
     clearTimer: (t) => { const i = timers.indexOf(t); if (i >= 0) timers.splice(i, 1); },
@@ -122,7 +125,7 @@ function rig({ spec = {}, cmdMs = 500, world: w = {}, fetchAnswer = () => json(2
   };
   const go = async (...h) => { seat.onHints(h); await seat.chain; await wake.drain(); };
   const afterSend = () => cmds.slice(cmds.indexOf("send") + 1);
-  return { seat, world, cmds, ev, sends, logs, receipts, cursors, calls, wake, go, advance, afterSend, count, now: () => now, setNow: (t) => (now = t) };
+  return { seat, world, cmds, ev, sends, logs, receipts, cursors, calls, wake, go, advance, afterSend, count, now: () => now, setNow: (t) => (now = t), step: (ms) => { now += ms; stepped += ms; } };
 }
 
 const noReceipt = (r, why) => {
@@ -197,14 +200,17 @@ test("a dropped mail (handled is true, the run changed hands): none", async () =
   noReceipt(r, "dropped");
 });
 
-test("run times: same second as T0 is not before it: none; an earlier second, a run created by this very mail, and an old change: confirmed", async () => {
+test("run times: a change in the 2 seconds before T0 is too close: none; 2 seconds before or earlier, a run this mail created, and an old change: confirmed", async () => {
   // updated in the very second of T0 (10:00:10) after generation 2: it may have moved after the look
   const same = rig({ world: { gen: 2, created: "2026-01-01T09:00:00Z", updated: "2026-01-01T10:00:10Z" } });
   await same.go(testHint(4));
   noReceipt(same, "same second");
-  const earlier = rig({ world: { gen: 2, updated: "2026-01-01T10:00:09Z" } });
+  const near = rig({ world: { gen: 2, updated: "2026-01-01T10:00:09Z" } });
+  await near.go(testHint(4));
+  noReceipt(near, "one second before the second of T0 is too close");
+  const earlier = rig({ world: { gen: 2, updated: "2026-01-01T10:00:08Z" } });
   await earlier.go(testHint(4));
-  assert.equal(earlier.calls.length, 1, "one second before is enough");
+  assert.equal(earlier.calls.length, 1, "two seconds before is enough");
   const created = rig({ world: { gen: 1, created: "2026-01-01T10:00:10Z", updated: "2026-01-01T10:00:10Z" } });
   await created.go(testHint(4));
   assert.equal(created.calls.length, 1, "a run this very mail created, generation 1, never changed hands");
@@ -523,6 +529,147 @@ test("a remote bot: no confirmation and no question, as before", async () => {
   assert.equal(r.calls.length, 0);
 });
 
+// ---- the correction round: owner, clocks, log words, stop, counting --------------------------------------
+
+test("coordinator_handle: null (a chat) confirms; a string (a terminal window) or a missing field does not", async () => {
+  const chat = rig({ world: { gen: 2, handle: null, updated: "2026-01-01T09:00:00Z" } });
+  await chat.go(testHint(4));
+  assert.equal(chat.calls.length, 1, "null: the run belongs to a chat");
+  const terminal = rig({ world: { handle: "term_made_up" } });
+  await terminal.go(testHint(4));
+  noReceipt(terminal, "a string");
+  const missing = rig({ world: { handle: undefined } });
+  await missing.go(testHint(4));
+  noReceipt(missing, "no field");
+  const odd = rig({ world: { handle: 0 } });
+  await odd.go(testHint(4));
+  noReceipt(odd, "not null");
+});
+
+test("updated_at 0, 1 and 2 whole seconds before the second of T0: only 2 confirms (a run that never moved at any time)", async () => {
+  for (const [sec, want] of [["10", 0], ["09", 0], ["08", 1]]) {
+    const r = rig({ world: { gen: 2, updated: `2026-01-01T10:00:${sec}Z` } });
+    await r.go(testHint(4));
+    assert.equal(r.calls.length, want, `updated :${sec}`);
+    if (!want) noReceipt(r, `updated :${sec}`);
+  }
+  const never = rig({ world: { gen: 1, created: "2026-01-01T10:00:10Z", updated: "2026-01-01T10:00:10Z" } });
+  await never.go(testHint(4));
+  assert.equal(never.calls.length, 1, "never moved: allowed at any time");
+});
+
+test("the wall clock stepped back or forward by 2 seconds during the proof: none; a step of half a second is fine", async () => {
+  for (const ms of [-2_000, 2_000]) {
+    const r = rig({ hooks: { inbox: (n) => { if (n === 1) r.step(ms); } } });
+    await r.go(testHint(4));
+    noReceipt(r, `step ${ms}`);
+    assert.ok(r.logs.some((l) => /clock changed meanwhile/.test(l)), `step ${ms}`);
+  }
+  const small = rig({ hooks: { inbox: (n) => { if (n === 1) small.step(500); } } });
+  await small.go(testHint(4));
+  assert.equal(small.calls.length, 1, "within 1 second");
+});
+
+test("log words: a readable answer with another or a closed chat says `changed meanwhile`; an unreadable one says `could not be read again`", async () => {
+  const changed = /Home chat changed meanwhile/, unread = /Home chat could not be read again/;
+  const home = (extra = {}) => ({ id: "chat-home", home: true, homeOf: "owner", closed: false, ...extra });
+  const raw = (v) => JSON.stringify({ ok: true, result: v });
+  const cases = [
+    ["another chat", { inbox: (n, w) => { if (n === 1) w.H = "chat-new"; } }, changed],
+    ["closed", { inbox: (n, w) => { if (n === 1) w.chats = [home({ closed: true })]; } }, changed],
+    ["no Home", { inbox: (n, w) => { if (n === 1) w.chats = [{ id: "chat-x", home: false, homeOf: "owner", closed: false }]; } }, unread],
+    ["two Homes", { inbox: (n, w) => { if (n === 1) w.chats = [home(), home({ id: "chat-2" })]; } }, unread],
+    ["no list", { chats: (n) => (n >= 2 ? { raw: raw({ chats: "x" }) } : undefined) }, unread],
+    ["unreadable", { chats: (n) => (n >= 2 ? { raw: "not json" } : undefined) }, unread],
+    ["error", { chats: (n) => (n >= 2 ? { fail: true } : undefined) }, unread],
+  ];
+  for (const [name, hooks, want] of cases) {
+    const r = rig({ hooks });
+    await r.go(testHint(4));
+    noReceipt(r, name);
+    const line = r.logs.filter((l) => /wake test not confirmed/.test(l)).join("\n");
+    assert.match(line, want, name);
+    assert.doesNotMatch(line, want === changed ? unread : changed, name);
+  }
+  const fixed = rig({ spec: { bot_chat: "chat_9" }, hooks: { show: (n, w) => { if (n >= 2) w.agentShowError = true; } } });
+  await fixed.go(testHint(4));
+  noReceipt(fixed, "fixed chat unreadable");
+  assert.match(fixed.logs.join("\n"), unread);
+});
+
+// A real executable `orca`: the command named by HANG (its n-th call) writes its pid and never answers.
+function hangingOrca(dir, hang, n) {
+  const cli = path.join(dir, "orca");
+  fs.writeFileSync(cli, `#!/usr/bin/env node
+const fs = require("node:fs");
+const a = process.argv.slice(2);
+const ok = (result) => console.log(JSON.stringify({ ok: true, result }));
+const k = a.slice(0, 2).join(" ");
+const f = ${JSON.stringify(dir)} + "/count-" + k.replace(" ", "_");
+const c = (fs.existsSync(f) ? Number(fs.readFileSync(f, "utf8")) : 0) + 1;
+fs.writeFileSync(f, String(c));
+if (k === ${JSON.stringify(hang)} && c === ${n}) { fs.writeFileSync(${JSON.stringify(dir)} + "/pid", String(process.pid)); setInterval(() => {}, 1000); }
+else if (k === "bot chats") ok({ chats: [{ id: "chat-home", home: true, homeOf: "owner", closed: false }] });
+else if (k === "agent show") ok({ orcaSessionId: a[2], kind: "chat", places: [{ orcaSessionId: a[2], kind: "chat", state: "done" }] });
+else if (k === "orchestration send") ok({ message: { id: "msg_7", run_id: "run_7", to_handle: "run:run_7", from_handle: "mupot-seatlink" }, mutation: { requestId: "rq" } });
+else if (k === "orchestration inbox") ok({ messages: [{ id: "msg_7", to: "run:run_7", handled: true }] });
+else if (k === "orchestration run-show") ok({ run: { id: "run_7", coordinator_handle: null, consumer_generation: 1, created_at: "2020-01-01T10:00:00Z", updated_at: "2020-01-01T10:00:00Z" } });
+else process.exit(1);
+`, { mode: 0o755 });
+  return cli;
+}
+
+for (const [name, hang, n, spec] of [
+  ["second look at the chats (`bot chats`)", "bot chats", 2, {}],
+  ["second look with `agent show` (a mail seat to a chat)", "agent show", 2, { delivery_kind: "mail", mail_to: "orca_session_id:chat_7", bot_id: undefined }],
+]) {
+  test(`stop during the ${name}: the real orca program is ended, not only ignored`, async () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "same-chat-"));
+    try {
+      const cli = hangingOrca(dir, hang, n);
+      const calls = [];
+      const wake = makeWakeReceipter({ api: "https://pot.example", tenant: "acme-pot", identity: () => ({ hostAgentId: HOST, key: KEY }), fetchImpl: async (u, i) => { calls.push(i); return json(200, {}); }, sleep: async () => {} });
+      const seat = new BotSeat({
+        spec: { seat: "helper", mupot_agent_id: AGENT, delivery_kind: "bot", bot_id: BOT, inbox_mode: "attached", ...spec },
+        fleet: "f", live: true, orca: makeOrca({ cli }), registry: { lookup: () => null }, receipt: () => {}, setCursor: () => {}, log: () => {}, wake,
+      });
+      seat.onHints([testHint(4)]);
+      const pidFile = path.join(dir, "pid");
+      for (let i = 0; i < 100 && !fs.existsSync(pidFile); i++) await new Promise((x) => setTimeout(x, 50));
+      assert.ok(fs.existsSync(pidFile), "the second look started");
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      seat.stop();
+      let alive = true;
+      for (let i = 0; i < 40 && alive; i++) {
+        try { process.kill(pid, 0); await new Promise((x) => setTimeout(x, 50)); } catch { alive = false; }
+      }
+      assert.equal(alive, false, "the child process ended within 2 seconds of stop()");
+      await seat.chain;
+      await wake.drain();
+      assert.equal(calls.length, 0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+}
+
+test("a fixed chat that is read with two questions counts both: 15 stay the limit", async () => {
+  const spec = { bot_chat: "chat_9" };
+  const last = rig({ cmdMs: 10, spec, world: { inbox: (n) => [{ id: "msg_1", to: "run:run_1", handled: n >= 12 }] } });
+  await last.go(testHint(4));
+  assert.equal(last.calls.length, 1, last.logs.join("\n"));
+  assert.equal(last.afterSend().length, 15, "12 inbox + bot chats + agent show + run-show");
+  const over = rig({ cmdMs: 10, spec, world: { inbox: (n) => [{ id: "msg_1", to: "run:run_1", handled: n >= 13 }] } });
+  await over.go(testHint(4));
+  noReceipt(over, "the 13th inbox question would not leave room for the reads");
+  assert.equal(over.count.inbox, 12);
+  assert.ok(over.afterSend().length <= SAME_CHAT_QUESTIONS);
+  const home = rig({ cmdMs: 10, world: { inbox: (n) => [{ id: "msg_1", to: "run:run_1", handled: n >= 13 }] } });
+  await home.go(testHint(4));
+  assert.equal(home.calls.length, 1, "following the Home chat needs one question less");
+  assert.equal(home.afterSend().length, 15);
+});
+
 // ---- the wrappers ---------------------------------------------------------------------------------------
 
 test("orca wrappers: inboxRows and runShow run the exact command lines, anonymous, 5 s, and keep only the named fields", async () => {
@@ -530,7 +677,7 @@ test("orca wrappers: inboxRows and runShow run the exact command lines, anonymou
   const exec = (cli, args, opts, cb) => {
     seen.push({ args, opts });
     if (args[1] === "inbox") return cb(null, JSON.stringify({ ok: true, result: { messages: [{ id: "msg_1", type: "handoff", from: MARK, to: "run:run_1", subject: MARK, body: MARK, handled: false }] } }));
-    return cb(null, JSON.stringify({ ok: true, result: { run: { id: "run_1", objective: MARK, coordinator_handle: MARK, consumer_generation: 3, legacy: 0, created_at: "a", updated_at: "b" } } }));
+    return cb(null, JSON.stringify({ ok: true, result: { run: { id: "run_1", objective: MARK, coordinator_handle: "term_made_up", consumer_generation: 3, legacy: 0, created_at: "a", updated_at: "b" } } }));
   };
   const prev = process.env.ORCA_TERMINAL_HANDLE;
   process.env.ORCA_TERMINAL_HANDLE = "term_someone";
@@ -539,7 +686,7 @@ test("orca wrappers: inboxRows and runShow run the exact command lines, anonymou
     const inbox = await o.inboxRows("run:run_1");
     const run = await o.runShow("run_1");
     assert.deepEqual(inbox, { messages: [{ id: "msg_1", to: "run:run_1", handled: false }] });
-    assert.deepEqual(run, { id: "run_1", consumer_generation: 3, created_at: "a", updated_at: "b" });
+    assert.deepEqual(run, { id: "run_1", consumer_generation: 3, created_at: "a", updated_at: "b", coordinator_handle: "term_made_up" });
     assert.ok(!JSON.stringify([inbox, run]).includes(MARK));
     assert.deepEqual(seen[0].args, ["orchestration", "inbox", "--terminal", "run:run_1", "--limit", "20", "--json"]);
     assert.deepEqual(seen[1].args, ["orchestration", "run-show", "--id", "run_1", "--full", "--json"]);

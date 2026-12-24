@@ -204,7 +204,9 @@ never message text) only when it is sure: the bot's chat was idle just before th
 accepted the notice, and the same chat took it (Orca says so, and the Home chat did not change
 meanwhile). If the chat was busy, its state could not be read, the bot is remote or the notice
 was refused, nothing is sent and the log says why. For an agent that runs in a terminal the test ends
-without a confirmation, although waking may work; the log says so. A computer sends at most 15
+without a confirmation, although waking may work; the log says so. The confirmation comes some seconds
+after the mail (about 3 to 4), because it waits until the chat took the notice; an agent that answers
+faster ends the test without a confirmation (a known limit, not a fault). A computer sends at most 15
 confirmation requests in 10 minutes. See REFERENCE.md "Wake test confirmation".
 
 ## Update
