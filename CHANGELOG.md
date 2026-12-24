@@ -23,6 +23,15 @@ newer seatlink is refused with a plain message instead of being misread.
   test confirmation" has the details. Only mupot's own test sender counts, and a computer sends at most
   15 confirmation requests in 10 minutes, so a person can test all agents of a computer one after the
   other.
+- **A wake test is confirmed only when the same chat that was idle took the notice.** Seatlink used to
+  look at the bot's Home chat, mail `bot:<id>` and sign; if the Home chat was replaced in between, the
+  confirmation spoke about another chat than the one that got the notice. Now, after Orca accepts the
+  mail, seatlink waits (10 seconds, 15 questions at most) until the inbox of the mail's run says the
+  message was handled, then checks that the Home chat is still the same open chat and that the run did not
+  change hands since before the look; otherwise it sends nothing and logs one line without ids. The mail,
+  the cursor and the receipts are unchanged and never wait for this. This rests on how Orca moves a run
+  when a Home chat is replaced (REFERENCE.md "Wake test confirmation"). Seatlink also needs the chat to be
+  open and of kind `chat`.
 - **`User-Agent: mupot-seatlink/<version>`** on the ticket request and the confirmation, so the server
   can tell an old seatlink from one that can confirm a test. An older version sends no such
   `User-Agent` on the ticket request.

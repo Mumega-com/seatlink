@@ -52,9 +52,11 @@ function bot({ chatsReply, receipterOpts = {} } = {}) {
   const logs = [], orcaCalls = [];
   const f = recorder();
   const orca = {
-    async sendMail() { orcaCalls.push("sendMail"); return { accepted: true, verified: true, messageId: "m", requestId: "r" }; },
-    async botChats() { orcaCalls.push("botChats"); return [{ id: "chat-home", home: true, homeOf: "owner" }]; },
-    async agentShow(id) { orcaCalls.push("agentShow"); return { orcaSessionId: id, places: [{ orcaSessionId: id, state: "done" }] }; },
+    async sendMail() { orcaCalls.push("sendMail"); return { accepted: true, verified: true, messageId: "m", requestId: "r", runId: "run_1", toHandle: "run:run_1" }; },
+    async botChats() { orcaCalls.push("botChats"); return [{ id: "chat-home", home: true, homeOf: "owner", closed: false }]; },
+    async agentShow(id) { orcaCalls.push("agentShow"); return { orcaSessionId: id, kind: "chat", places: [{ orcaSessionId: id, kind: "chat", state: "done" }] }; },
+    async inboxOfRun() { return { messages: [{ id: "m", to: "run:run_1", handled: true }] }; },
+    async runShow(id) { return { run: { id, consumer_generation: 1, created_at: "2026-01-01T10:00:00Z", updated_at: "2026-01-01T10:00:00Z" } }; },
   };
   const wake = receipter(f, receipterOpts);
   const seat = new BotSeat({
@@ -196,9 +198,11 @@ function wiring({ mode = "live", receipt = () => {}, log = () => {} } = {}) {
   const orca = {
     async sendPrompt() { sent.push("prompt"); return { accepted: true }; },
     async isIdle() { probes.push("idle"); return true; },
-    async sendMail() { sent.push("mail"); return { accepted: true, verified: true, messageId: "m", requestId: "r" }; },
-    async botChats() { return [{ id: "chat-home", home: true, homeOf: "owner" }]; },
-    async agentShow(id) { return { orcaSessionId: id, places: [{ orcaSessionId: id, state: "done" }] }; },
+    async sendMail() { sent.push("mail"); return { accepted: true, verified: true, messageId: "m", requestId: "r", runId: "run_1", toHandle: "run:run_1" }; },
+    async botChats() { return [{ id: "chat-home", home: true, homeOf: "owner", closed: false }]; },
+    async agentShow(id) { return { orcaSessionId: id, kind: "chat", places: [{ orcaSessionId: id, kind: "chat", state: "done" }] }; },
+    async inboxOfRun() { return { messages: [{ id: "m", to: "run:run_1", handled: true }] }; },
+    async runShow(id) { return { run: { id, consumer_generation: 1, created_at: "2026-01-01T10:00:00Z", updated_at: "2026-01-01T10:00:00Z" } }; },
   };
   const config = {
     mupot_api_url: "https://pot.example", mupot_tenant: "acme-pot",
@@ -392,5 +396,6 @@ test("the seat does not wait for the receipt: a request that never answers leave
   b.wake = b.seat.wake = receipter(g);
   b.seat.onHints([testHint(1)]);
   assert.equal(await Promise.race([b.seat.chain.then(() => "chain"), new Promise((r) => setTimeout(() => r("waited"), 500))]), "chain");
+  for (let i = 0; i < 50 && !g.calls.length; i++) await new Promise((r) => setImmediate(r)); // the request starts after the proof
   assert.equal(g.calls.length, 1, "the request was started and is still out");
 });
