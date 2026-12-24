@@ -272,6 +272,48 @@ sender, the CLI may attribute a mail to the only terminal on the host, so a hint
 would look like it came from that terminal and could wake it. A mail seat
 refuses to send without an explicit sender.
 
+## Wake test confirmation
+
+The "Test wake" button on an agent's page in mupot sends a test message (a hint from mupot's own sender `mupot-onboarding`
+whose request id is `wake-proof:wprf_<32 hex>`; the same request id from any other sender is ordinary mail). Only an Orca bot (or a mail seat) can be confirmed. The test passes only if this computer then confirms, signed with its
+host key, that it passed the notice on **while the agent's chat was idle**: seatlink sends
+`POST <origin>/api/fleet/events/wake-receipt` with `host_agent_id`, `agent_id`, `proof_id`,
+`message_id`, `seq`, `idle: true`, `ts`, `nonce` and `sig` (Ed25519 over
+`seat-events-wake-receipt:v1`, tenant, host, agent, proof, message, seq, `idle`, ts, nonce, one per
+line). There is no message text in it, and the request id is never shown in a notice, a log line or a
+receipts file.
+
+It is sent only when seatlink knows the chat was idle right before the notice and the notice was
+accepted:
+
+- a **terminal seat never confirms a test.** Its notice goes out exactly as without this feature (no
+  extra probe, no request), and the test ends without a confirmation, although waking may work. The log
+  has one line without ids: `<seat>: wake test not confirmed: only Orca bots can be confirmed, this
+  agent runs in a terminal`;
+- a **bot or mail seat** looks at the bot's Home chat (`orca bot chats`, then `orca agent show`;
+  the seat's `bot_chat`, or a mail seat's chat address, is read directly) right before it sends,
+  for a batch that holds a test message and only then. Only state `done` counts as idle. `working`,
+  `blocked`, `waiting`, an unknown value, a missing chat, an error, a look that takes over 5
+  seconds, or a remote bot (`bot_on`) means the notice goes out as usual and **no** confirmation is
+  sent. A paused bot refuses the mail, so none is sent either.
+
+Observe mode sends nothing. At most one confirmation per test per process (the newest 200 test ids
+are remembered), and at most 15 confirmation requests in 10 minutes for the whole process, repeats
+included, so a person can test all agents of a computer one after the other; above that no request is
+sent and the log says so once, also when it is a repeat that reaches the limit. 429, 503, a 409 `hint_not_delivered`
+and a network error are tried once more (new nonce, after one second) within 20 seconds, and one
+request takes 8 seconds at most; every other answer is final. Of an answer at most 4096 bytes are kept.
+A failure of this part never repeats or loses a notice and never moves the cursor. For a batch that
+holds a test message the look at the chat of a bot seat may delay the notice by up to 5 seconds; any
+other batch is not delayed. The
+seat does not wait for the confirmation, and stopping the service waits for one on its way for 2
+seconds at most. The log has one line
+per test: confirmed, or not confirmed with the reason. `seatlink doctor` does not report it (no
+obvious place for it).
+
+The ticket request and the confirmation carry `User-Agent: mupot-seatlink/<version>`, so the server can
+tell versions apart. An older version sends no `User-Agent: mupot-seatlink/...` on the ticket request.
+
 ## One seatlink per host (0.1.13)
 
 **Default since 0.2.1:** a first `seatlink init` writes `"serve": "headless"` and `"serve_lock": true`
