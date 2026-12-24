@@ -301,6 +301,16 @@ test("any part of the answer missing or of another type: no confirmation and one
   assert.equal(bare.calls.length, 1, "`state` and `limited` may be missing");
 });
 
+test("an entry of an unknown shape beside the delivery line: the answer cannot be read", async () => {
+  for (const odd of [null, {}, { kind: "message" }, { kind: "message", role: "user" }]) {
+    for (const entries of [[notice(), odd], [odd, notice()]]) {
+      const r = rig({ cmdMs: 1, world: { read: (sid) => conversation(sid, entries) } });
+      await r.go(testHint(4));
+      noReceipt(r, JSON.stringify(entries.indexOf(odd)) + JSON.stringify(odd), UNREADABLE);
+    }
+  }
+});
+
 // ---- who can be confirmed ------------------------------------------------------------------------
 
 test("a seat that names its own chat (bot_chat, orca_session_id): that chat is looked at before the mail, and it must show the notice", async () => {
@@ -428,12 +438,25 @@ test("the agent's answer reaches the server before the confirmation (409): one l
   assert.equal(r.calls.length, 1);
 });
 
-test("the agent's answer reaches the server before the confirmation (409): one log line, no repeat", async () => {
-  const r = rig({ fetchAnswer: () => json(409, { detail: "wake_test_over" }) });
-  await r.go(testHint(4));
-  assert.deepEqual(testLines(r), ["helper: wake test not confirmed: the server refused it (HTTP 409)"]);
-  await r.go(testHint(9)); // the same proof id again: still nothing
-  assert.equal(r.calls.length, 1);
+test("mail type `handoff` and `status` can be confirmed, `question` cannot: the mail is sent as before, one log line says why", async () => {
+  const MAIL_SEAT = { delivery_kind: "mail", mail_to: "orca_session_id:chat_7", bot_id: undefined };
+  const sent = (r) => r.sends.map((a) => a.filter((x, i) => a[i - 1] !== "--type"));
+  const usual = rig();
+  await usual.go(testHint(4));
+  for (const mail_type of ["handoff", "status"]) {
+    const r = rig({ spec: { mail_type } });
+    await r.go(testHint(4));
+    assert.equal(r.calls.length, 1, mail_type);
+  }
+  for (const [name, spec] of [["mail_type", { mail_type: "question" }], ["bot_mail_type", { bot_mail_type: "question" }], ["a mail seat", { ...MAIL_SEAT, mail_type: "question" }]]) {
+    const r = rig({ spec });
+    await r.go(testHint(4));
+    noReceipt(r, name, "helper: wake test not confirmed: a seat with mail type question cannot be confirmed");
+    assert.deepEqual(r.ev, spec.mail_to ? ["show", "send"] : ["chats", "show", "send"], `${name}: the look before the mail stays, the chat is not read`);
+    if (!spec.mail_to) assert.deepEqual(sent(r), sent(usual), `${name}: the same mail but for its type`);
+    await r.go(hint(5));
+    assert.equal(testLines(r).length, 1, `${name}: ordinary mail adds no line`);
+  }
 });
 
 // ---- stop ----------------------------------------------------------------------------------------

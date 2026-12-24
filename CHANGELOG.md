@@ -16,7 +16,7 @@ newer seatlink is refused with a plain message instead of being misread.
 - **Seatlink confirms a wake test for Orca bots and mail seats.** mupot's "Test wake" button sends a
   test message; once seatlink has passed its notice on to an Orca bot (or a mail seat) whose chat was
   idle, it sends a signed confirmation (`POST /api/fleet/events/wake-receipt`). Only Orca bots, and mail
-  seats through the state of their own chat, can be confirmed. The chat must also show the notice: after
+  seats through the state of their own chat, can be confirmed; a seat with mail type `question` is not. The chat must also show the notice: after
   Orca accepts it, seatlink reads the newest 20 entries of that one chat (only for a wake test, at most 15
   times within 10 seconds, read-only) and looks for Orca's own delivery line with the number of its
   message. It keeps and logs no text. A chat that is busy, an agent that answers before its chat shows

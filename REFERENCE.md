@@ -283,6 +283,12 @@ host key, that it passed the notice on **while the agent's chat was idle** and t
 line). There is no message text in it, and the request id is never shown in a notice, a log line or a
 receipts file.
 
+A bot or mail seat with mail type `question` (`mail_type` or `bot_mail_type`) is **never confirmed**: when a bot
+hands such a question on to another of its chats, Orca can put the number of the first mail into the new delivery
+line, so that line does not prove which chat got the notice. The notice goes out as for any other seat (the look
+before it included), and the log has one line: `<seat>: wake test not confirmed: a seat with mail type question
+cannot be confirmed`. Use `handoff` (the default) or `status` for a seat that should pass the test.
+
 It is sent only when seatlink knows the chat was idle right before the notice, the notice was accepted,
 and then the conversation of that same chat shows it:
 
@@ -312,7 +318,8 @@ and then the conversation of that same chat shows it:
   and dropped: no text of a conversation is kept, logged or sent anywhere. An answer that cannot be read
   (an error, too late, larger than 2 MiB, or a shape seatlink does not know) is asked again. If the chat
   never shows the notice there is no confirmation and one log line without ids: `the chat did not show
-  the notice in time`, or `the chat could not be read`.
+  the notice in time`, or `the chat could not be read`. Orca can also hand a chat only a count of waiting
+  messages, without its delivery line; then the test ends without a confirmation too.
 
   **What stays unconfirmed:** a chat that was not idle, an agent in a terminal, a remote bot, an agent
   that answers before its chat shows the message, and a notice that shows only after more than 10
