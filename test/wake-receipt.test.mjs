@@ -21,7 +21,7 @@ const PROOF = "wprf_" + "ab12".repeat(8);
 const PROOF2 = "wprf_" + "cd34".repeat(8);
 const RID = (p) => `wake-proof:${p}`;
 const hint = (seq, extra = {}) => toHint({ id: `msg-${seq}`, seq, from_agent: "alpha", kind: "message", request_id: `req-${seq}`, ...extra });
-const testHint = (seq, proof = PROOF) => hint(seq, { request_id: RID(proof) });
+const testHint = (seq, proof = PROOF) => hint(seq, { from_agent: "mupot-onboarding", request_id: RID(proof) });
 
 const json = (status, body) => new Response(typeof body === "string" ? body : JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
 function recorder(answers) {
@@ -132,9 +132,11 @@ test("only a few KB of the answer are read", async () => {
   assert.ok(pulled <= 4096 + 4096, `pulled ${pulled}`);
 });
 
-test("proofIdOf accepts only wake-proof:wprf_<32 hex>", () => {
-  assert.equal(proofIdOf({ request_id: RID(PROOF) }), PROOF);
-  for (const bad of [PROOF, `wake-proof:wprf_${"A".repeat(32)}`, `wake-proof:wprf_${"a".repeat(31)}`, "wake-proof:other", null, `x wake-proof:${PROOF}`]) assert.equal(proofIdOf({ request_id: bad }), null);
+test("proofIdOf accepts only wake-proof:wprf_<32 hex> from mupot-onboarding", () => {
+  const T = (request_id, from_agent = "mupot-onboarding") => ({ request_id, from_agent });
+  assert.equal(proofIdOf(T(RID(PROOF))), PROOF);
+  for (const bad of [PROOF, `wake-proof:wprf_${"A".repeat(32)}`, `wake-proof:wprf_${"a".repeat(31)}`, "wake-proof:other", null, `x wake-proof:${PROOF}`]) assert.equal(proofIdOf(T(bad)), null);
+  for (const from of ["alpha", "mupot-onboarding2", "Mupot-Onboarding", "", null]) assert.equal(proofIdOf(T(RID(PROOF), from)), null, String(from));
 });
 
 // ---- terminal seat ----------------------------------------------------------------------

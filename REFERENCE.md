@@ -274,8 +274,8 @@ refuses to send without an explicit sender.
 
 ## Wake test confirmation
 
-The "Test wake" button on an agent's page in mupot sends a test message (a hint whose request id is
-`wake-proof:wprf_<32 hex>`). The test passes only if this computer then confirms, signed with its
+The "Test wake" button on an agent's page in mupot sends a test message (a hint from mupot's own sender `mupot-onboarding`
+whose request id is `wake-proof:wprf_<32 hex>`; the same request id from any other sender is ordinary mail). The test passes only if this computer then confirms, signed with its
 host key, that it passed the notice on **while the agent was idle**: seatlink sends
 `POST <origin>/api/fleet/events/wake-receipt` with `host_agent_id`, `agent_id`, `proof_id`,
 `message_id`, `seq`, `idle: true`, `ts`, `nonce` and `sig` (Ed25519 over
@@ -286,8 +286,10 @@ receipts file.
 It is sent only when seatlink knows the agent was idle right before the notice and the notice was
 accepted:
 
-- a **terminal seat** sends it for a notice typed after Orca's `done` event or an idle probe that
-  said idle (it never types otherwise);
+- a **terminal seat** sends it for a notice typed after an idle probe that said idle. A status of
+  `done` alone is not enough, because it can be old: for a batch that holds a test message (and only
+  then) the seat runs the probe once more right before typing. When that probe says no or fails, the
+  notice goes out exactly as it did before and no confirmation is sent;
 - a **bot or mail seat** looks at the bot's Home chat (`orca bot chats`, then `orca agent show`;
   the seat's `bot_chat`, or a mail seat's chat address, is read directly) right before it sends,
   for a batch that holds a test message and only then. Only state `done` counts as idle. `working`,
@@ -295,9 +297,17 @@ accepted:
   seconds, or a remote bot (`bot_on`) means the notice goes out as usual and **no** confirmation is
   sent. A paused bot refuses the mail, so none is sent either.
 
-Observe mode sends nothing. At most one confirmation per test per process. 429, 503 and a network
-error are tried once more (new nonce) within 20 seconds; every other answer is final. A failure of
-this part never delays, repeats or loses a notice and never moves the cursor. The log has one line
+Observe mode sends nothing. At most one confirmation per test per process (the newest 200 test ids
+are remembered), and at most 5 confirmation requests in 10 minutes for the whole process, repeats
+included; above that no request is sent and the log says so once. 429, 503, a 409 `hint_not_delivered`
+and a network error are tried once more (new nonce, after one second) within 20 seconds, and one
+request takes 8 seconds at most; every other answer is final. A failure of this part never repeats
+or loses a notice and never moves the cursor. For a batch that holds a test message the look at the
+chat of a bot seat may delay the notice by up to 5 seconds, and the extra probe of a terminal seat
+by what one idle probe takes (1.5 seconds, a little more on a harness that needs the fallback); any
+other batch is not delayed. The
+seat does not wait for the confirmation, and stopping the service waits for one on its way for 2
+seconds at most. The log has one line
 per test: confirmed, or not confirmed with the reason. `seatlink doctor` does not report it (no
 obvious place for it).
 

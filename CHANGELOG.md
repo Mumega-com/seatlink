@@ -19,6 +19,7 @@ newer seatlink is refused with a plain message instead of being misread.
   is sent when idle is not certain, when the notice was refused, in observe mode, or for a remote bot.
   The confirmation holds ids, a sequence number and a signature, never message text. REFERENCE.md
   "Wake test confirmation" has the details. The log says in one line whether a test was confirmed.
+  Only mupot's own test sender counts, and a computer sends at most 5 confirmations in 10 minutes.
 - **`User-Agent: mupot-seatlink/<version>`** on the ticket request and the confirmation, so the server
   can tell an old seatlink from one that can confirm a test.
 - **New grants without a restart (off unless you turn it on).** With `"grant_reload": true` at the top
