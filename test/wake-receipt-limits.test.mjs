@@ -52,11 +52,10 @@ function bot({ chatsReply, receipterOpts = {} } = {}) {
   const logs = [], orcaCalls = [];
   const f = recorder();
   const orca = {
-    async sendMail() { orcaCalls.push("sendMail"); return { accepted: true, verified: true, messageId: "msg_1", requestId: "r", runId: "run_1", toHandle: "run:run_1" }; },
-    async botChats() { orcaCalls.push("botChats"); return [{ id: "chat-home", home: true, homeOf: "owner", closed: false }]; },
-    async agentShow(id) { orcaCalls.push("agentShow"); return { orcaSessionId: id, kind: "chat", places: [{ orcaSessionId: id, kind: "chat", state: "done" }] }; },
-    async inboxRows() { orcaCalls.push("inboxRows"); return { messages: [{ id: "msg_1", to: "run:run_1", handled: true }] }; },
-    async runShow(id) { orcaCalls.push("runShow"); return { id, consumer_generation: 1, coordinator_handle: null, created_at: "2026-01-01T10:00:00Z", updated_at: "2026-01-01T10:00:00Z" }; },
+    async sendMail() { orcaCalls.push("sendMail"); return { accepted: true, verified: true, messageId: "msg_0123456789ab", requestId: "r" }; },
+    async chatGotMail() { return true; },
+    async botChats() { orcaCalls.push("botChats"); return [{ id: "chat-home", home: true, homeOf: "owner" }]; },
+    async agentShow(id) { orcaCalls.push("agentShow"); return { orcaSessionId: id, places: [{ orcaSessionId: id, state: "done" }] }; },
   };
   const wake = receipter(f, receipterOpts);
   const seat = new BotSeat({
@@ -198,11 +197,10 @@ function wiring({ mode = "live", receipt = () => {}, log = () => {} } = {}) {
   const orca = {
     async sendPrompt() { sent.push("prompt"); return { accepted: true }; },
     async isIdle() { probes.push("idle"); return true; },
-    async sendMail() { sent.push("mail"); return { accepted: true, verified: true, messageId: "msg_1", requestId: "r", runId: "run_1", toHandle: "run:run_1" }; },
-    async botChats() { return [{ id: "chat-home", home: true, homeOf: "owner", closed: false }]; },
-    async agentShow(id) { return { orcaSessionId: id, kind: "chat", places: [{ orcaSessionId: id, kind: "chat", state: "done" }] }; },
-    async inboxRows() { return { messages: [{ id: "msg_1", to: "run:run_1", handled: true }] }; },
-    async runShow(id) { return { id, consumer_generation: 1, coordinator_handle: null, created_at: "2026-01-01T10:00:00Z", updated_at: "2026-01-01T10:00:00Z" }; },
+    async sendMail() { sent.push("mail"); return { accepted: true, verified: true, messageId: "msg_0123456789ab", requestId: "r" }; },
+    async chatGotMail() { return true; },
+    async botChats() { return [{ id: "chat-home", home: true, homeOf: "owner" }]; },
+    async agentShow(id) { return { orcaSessionId: id, places: [{ orcaSessionId: id, state: "done" }] }; },
   };
   const config = {
     mupot_api_url: "https://pot.example", mupot_tenant: "acme-pot",
@@ -210,7 +208,7 @@ function wiring({ mode = "live", receipt = () => {}, log = () => {} } = {}) {
       seats: [
         { seat: "term", harness: "claude", mupot_agent_id: AGENT },
         { seat: "helper", harness: "claude", mupot_agent_id: AGENT2, delivery_kind: "bot", bot_id: BOT, bot_name: "helper", inbox_mode: "attached" },
-        { seat: "helper2", harness: "claude", mupot_agent_id: AGENT3, delivery_kind: "mail", mail_to: "bot:helper-two", inbox_mode: "attached" },
+        { seat: "helper2", harness: "claude", mupot_agent_id: AGENT3, delivery_kind: "mail", mail_to: "orca_session_id:chat-two", inbox_mode: "attached" },
       ] }],
   };
   const svc = createSeatlink({
@@ -396,6 +394,6 @@ test("the seat does not wait for the receipt: a request that never answers leave
   b.wake = b.seat.wake = receipter(g);
   b.seat.onHints([testHint(1)]);
   assert.equal(await Promise.race([b.seat.chain.then(() => "chain"), new Promise((r) => setTimeout(() => r("waited"), 500))]), "chain");
-  for (let i = 0; i < 50 && !g.calls.length; i++) await new Promise((r) => setTimeout(r, 10)); // the proof that the same chat took the notice runs first, on its own
+  for (let i = 0; i < 50 && !g.calls.length; i++) await new Promise((r) => setTimeout(r, 10)); // the look for the notice in the chat runs first, on its own
   assert.equal(g.calls.length, 1, "the request was started and is still out");
 });
