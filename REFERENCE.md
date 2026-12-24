@@ -272,6 +272,35 @@ sender, the CLI may attribute a mail to the only terminal on the host, so a hint
 would look like it came from that terminal and could wake it. A mail seat
 refuses to send without an explicit sender.
 
+## Wake test confirmation
+
+The "Test wake" button on an agent's page in mupot sends a test message (a hint whose request id is
+`wake-proof:wprf_<32 hex>`). The test passes only if this computer then confirms, signed with its
+host key, that it passed the notice on **while the agent was idle**: seatlink sends
+`POST <origin>/api/fleet/events/wake-receipt` with `host_agent_id`, `agent_id`, `proof_id`,
+`message_id`, `seq`, `idle: true`, `ts`, `nonce` and `sig` (Ed25519 over
+`seat-events-wake-receipt:v1`, tenant, host, agent, proof, message, seq, `idle`, ts, nonce, one per
+line). There is no message text in it, and the request id is never shown in a notice, a log line or a
+receipts file.
+
+It is sent only when seatlink knows the agent was idle right before the notice and the notice was
+accepted:
+
+- a **terminal seat** sends it for a notice typed after Orca's `done` event or an idle probe that
+  said idle (it never types otherwise);
+- a **bot or mail seat** looks at the bot's Home chat (`orca bot chats`, then `orca agent show`;
+  the seat's `bot_chat`, or a mail seat's chat address, is read directly) right before it sends,
+  for a batch that holds a test message and only then. Only state `done` counts as idle. `working`,
+  `blocked`, `waiting`, an unknown value, a missing chat, an error, a look that takes over 5
+  seconds, or a remote bot (`bot_on`) means the notice goes out as usual and **no** confirmation is
+  sent. A paused bot refuses the mail, so none is sent either.
+
+Observe mode sends nothing. At most one confirmation per test per process. 429, 503 and a network
+error are tried once more (new nonce) within 20 seconds; every other answer is final. A failure of
+this part never delays, repeats or loses a notice and never moves the cursor. The log has one line
+per test: confirmed, or not confirmed with the reason. `seatlink doctor` does not report it (no
+obvious place for it).
+
 ## One seatlink per host (0.1.13)
 
 **Default since 0.2.1:** a first `seatlink init` writes `"serve": "headless"` and `"serve_lock": true`

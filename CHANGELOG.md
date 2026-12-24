@@ -13,6 +13,14 @@ newer seatlink is refused with a plain message instead of being misread.
 ## [Unreleased]
 
 ### What changes for you
+- **Seatlink confirms a wake test.** mupot's "Test wake" button sends a test message; once seatlink has
+  passed its notice on while the agent was idle, it now sends a signed confirmation
+  (`POST /api/fleet/events/wake-receipt`), so a test no longer ends as failed when waking works. Nothing
+  is sent when idle is not certain, when the notice was refused, in observe mode, or for a remote bot.
+  The confirmation holds ids, a sequence number and a signature, never message text. REFERENCE.md
+  "Wake test confirmation" has the details. The log says in one line whether a test was confirmed.
+- **`User-Agent: mupot-seatlink/<version>`** on the ticket request and the confirmation, so the server
+  can tell an old seatlink from one that can confirm a test.
 - **New grants without a restart (off unless you turn it on).** With `"grant_reload": true` at the top
   of `fleets.json`, the background service picks up a newly approved bot and drops a stopped one while
   it runs: no restart, no hand edit. It keeps asking mupot about local bots that are not woken yet,

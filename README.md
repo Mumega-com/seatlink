@@ -196,6 +196,14 @@ default. Never run both; `seatlink doctor` warns if two could serve. To change l
   plugin in Orca. (`seatlink init --no-service` on a setup that already uses the service does not
   switch it.)
 
+### "Test wake" in mupot
+
+The **Test wake** button on an agent's page in mupot passes only when this computer confirms that it
+passed the notice on while the agent was idle. Seatlink sends that confirmation (ids and a signature,
+never message text) only when it is sure: the agent was idle just before the notice and Orca accepted
+the notice. If the agent was busy, its state could not be read, the bot is remote or the notice was
+refused, nothing is sent and the log says why. See REFERENCE.md "Wake test confirmation".
+
 ## Update
 
 ```sh
