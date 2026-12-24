@@ -213,7 +213,7 @@ test("orca.sendBotMail: bot address, explicit seatlink sender, anonymous cwd and
   try {
     const orca = makeOrca({ cli: "orca", exec });
     const res = await orca.sendBotMail({ botId: BOT, type: "handoff", subject: "s", body: "b" });
-    assert.deepEqual(res, { accepted: true, verified: true, messageId: "msg_abc", requestId: "rq1", recipient: `bot:${BOT}`, fromHandle: "mupot-seatlink" });
+    assert.deepEqual(res, { accepted: true, verified: true, messageId: "msg_abc", requestId: "rq1", recipient: `bot:${BOT}`, fromHandle: "mupot-seatlink", runId: null, toHandle: `bot:${BOT}` });
     const { args, opts } = calls[0];
     assert.deepEqual(args.slice(0, 8), ["orchestration", "send", "--from", "mupot-seatlink", "--to", `bot:${BOT}`, "--type", "handoff"]);
     assert.ok(!args.includes("--chat"));

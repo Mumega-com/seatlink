@@ -4,7 +4,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { makeServeLock, guardServe, serveMode, LOCK_CHECK_MS, currentBootId, processStartTime } from "../lib/serve-lock.mjs";
+import { makeServeLock, guardServe, serveMode, LOCK_CHECK_MS, currentBootId, processStartTime, pidAlive } from "../lib/serve-lock.mjs";
 
 // One server per host by static config; the lock is a startup guard only (#35 scope cut).
 // Liveness = same boot + pid alive + same pid start time. Dead locks are replaced only inside an
@@ -170,16 +170,36 @@ test("P2-1: the same live pid with its real start time is respected", async () =
   }
 });
 
-test("P2-1: a lock from an earlier boot is dead even if its pid is alive now (pid 1, EPERM)", () => {
-  const file = tmpLock();
-  writeLock(file, { token: "old-boot", pid: 1, role: "headless", bootId: "an-earlier-boot", startTime: processStartTime(1) });
-  assert.equal(makeServeLock({ file, role: "headless" }).acquire().ok, true);
+// Whether pid 1 answers kill(1, 0) with EPERM (not root) or with success (root), and whether its
+// /proc/1/stat can be read at all (hidepid mounts, some sandboxes), differs from computer to
+// computer. So these tests do not use the real pid 1: a live pid that belongs to someone else is
+// told to the lock as "alive" (what pidAlive makes of EPERM), with a fixed start time.
+test("P2-1: pidAlive reads EPERM (exists, owned by someone else) as alive, ESRCH as gone", () => {
+  const real = process.kill;
+  try {
+    for (const [code, want] of [["EPERM", true], ["ESRCH", false]]) {
+      process.kill = () => { throw Object.assign(new Error(code), { code }); };
+      assert.equal(pidAlive(4242), want, code);
+    }
+  } finally {
+    process.kill = real;
+  }
 });
 
-test("P2-1: pid 1 / EPERM with a different start time (same format) is dead", () => {
+test("P2-1: a lock from an earlier boot is dead even if its pid is alive now (another user's pid)", () => {
   const file = tmpLock();
-  writeLock(file, { token: "x", pid: 1, role: "headless", bootId: currentBootId(), startTime: processStartTime(1).replace(/:.*/, ":never") });
-  assert.equal(makeServeLock({ file, role: "headless" }).acquire().ok, true);
+  writeLock(file, { token: "old-boot", pid: 4242, role: "headless", bootId: "an-earlier-boot", startTime: "ticks:111" });
+  assert.equal(makeServeLock({ file, role: "headless", ...fake(101) }).acquire().ok, true);
+});
+
+test("P2-1: a live pid owned by someone else with a different start time (same format) is dead", () => {
+  const file = tmpLock();
+  writeLock(file, { token: "x", pid: 4242, role: "headless", bootId: "B", startTime: "T4242:never" });
+  assert.equal(makeServeLock({ file, role: "headless", ...fake(101, { startTimeOf: (p) => (p === 4242 ? "T4242:now" : `T${p}`) }) }).acquire().ok, true);
+  // and with its real start time it is respected
+  const file2 = tmpLock();
+  writeLock(file2, { token: "y", pid: 4242, role: "headless", bootId: "B", startTime: "T4242" });
+  assert.equal(makeServeLock({ file: file2, role: "headless", ...fake(101) }).acquire().ok, false);
 });
 
 // ── P2-b: missing identity + live pid = live ───────────────────────────────────────────────

@@ -164,7 +164,7 @@ test("proofIdOf accepts only wake-proof:wprf_<32 hex> from mupot-onboarding", ()
 // ---- bot seat ---------------------------------------------------------------------------
 
 // The real shape of `orca agent show <id> --json`, trimmed: the state lives in `places`, never at the top.
-const shown = (id, states) => ({ orcaSessionId: id, places: states.map((state) => ({ orcaSessionId: id, state })) });
+const shown = (id, states) => ({ orcaSessionId: id, kind: "chat", places: states.map((state) => ({ orcaSessionId: id, kind: "chat", state })) });
 
 function bot({ spec = {}, chats, show, send, wakeLookMs = 200, fetchAnswers = [json(200, {})] } = {}) {
   const events = [], logs = [], receipts = [], cursors = {};
@@ -174,10 +174,12 @@ function bot({ spec = {}, chats, show, send, wakeLookMs = 200, fetchAnswers = [j
     async sendMail(args) {
       events.push("send");
       orcaCalls.push(["sendMail", args]);
-      return send ? send(args) : { accepted: true, verified: true, messageId: "msg_1", requestId: "r1" };
+      return send ? send(args) : { accepted: true, verified: true, messageId: "msg_1", requestId: "r1", runId: "run_1", toHandle: "run:run_1" };
     },
-    async botChats(b) { events.push("look"); orcaCalls.push(["botChats", b]); return chats ? chats() : [{ id: "chat-home", home: true, homeOf: "owner" }, { id: "chat-other", home: false }]; },
+    async botChats(b) { events.push("look"); orcaCalls.push(["botChats", b]); return chats ? chats() : [{ id: "chat-home", home: true, homeOf: "owner", closed: false }, { id: "chat-other", home: false, closed: false }]; },
     async agentShow(id) { orcaCalls.push(["agentShow", id]); return show ? show(id) : shown(id, ["done"]); },
+    async inboxRows(h) { orcaCalls.push(["inboxRows", h]); return { messages: [{ id: "msg_1", to: "run:run_1", handled: true }] }; },
+    async runShow(id) { orcaCalls.push(["runShow", id]); return { id, consumer_generation: 1, created_at: "2026-01-01T10:00:00Z", updated_at: "2026-01-01T10:00:00Z" }; },
   };
   const fetchImpl = async (u, i) => { events.push("receipt"); return f.fetchImpl(u, i); };
   const wake = makeWakeReceipter({ api: "https://pot.example", tenant: "acme-pot", identity: () => ({ hostAgentId: HOST, key: KEY }), fetchImpl, sleep: async () => {} });
@@ -192,7 +194,7 @@ function bot({ spec = {}, chats, show, send, wakeLookMs = 200, fetchAnswers = [j
 test("bot seat: Home chat done -> notice, then receipt; the order is look, send, receipt", async () => {
   const b = bot();
   await b.go(testHint(4));
-  assert.deepEqual(b.events, ["look", "send", "receipt"]);
+  assert.deepEqual(b.events, ["look", "send", "look", "receipt"], "look, send, then the second look after the taking, then the receipt");
   assert.deepEqual(b.orcaCalls.find((c) => c[0] === "agentShow"), ["agentShow", "chat-home"]);
   assert.deepEqual(b.orcaCalls.find((c) => c[0] === "botChats"), ["botChats", BOT]);
   assert.equal(b.f.calls[0].body.message_id, "msg-4");
@@ -242,7 +244,7 @@ test("bot seat: no Home chat, two Home chats, an error, a bad answer, an other c
 test("bot seat: places decide: two done is idle, one working among done is busy", async () => {
   const two = bot({ show: (id) => shown(id, ["done", "done"]) });
   await two.go(testHint(4));
-  assert.deepEqual(two.events, ["look", "send", "receipt"]);
+  assert.deepEqual(two.events, ["look", "send", "look", "receipt"]);
   for (const odd of ["working", "blocked", "waiting"]) {
     const b = bot({ show: (id) => shown(id, ["done", odd]) });
     await b.go(testHint(4));
@@ -262,7 +264,7 @@ test("bot seat: a look that hangs is cut off, the mail still goes out, no receip
 test("bot seat: a bot_chat is read directly, without listing chats", async () => {
   const b = bot({ spec: { bot_chat: "chat_9" } });
   await b.go(testHint(4));
-  assert.ok(!b.orcaCalls.some((c) => c[0] === "botChats"));
+  assert.deepEqual(b.orcaCalls.slice(0, 2).map((c) => c[0]), ["agentShow", "sendMail"], "the look reads the named chat directly, without listing chats");
   assert.deepEqual(b.orcaCalls.find((c) => c[0] === "agentShow"), ["agentShow", "chat_9"]);
   assert.equal(b.f.calls.length, 1);
 });
@@ -397,10 +399,10 @@ const fakeCli = (answer) => (cli, args, opts, cb) => {
 };
 
 test("orca wrapper: agentShow and botChats keep only the fields that are read", async () => {
-  const o = makeOrca({ cli: "orca", exec: fakeCli((args) => (args[0] === "agent" ? realShow() : { chats: [{ id: "c1", home: true, homeOf: "owner", title: MARK, lastAssistantMessage: MARK }] })) });
+  const o = makeOrca({ cli: "orca", exec: fakeCli((args) => (args[0] === "agent" ? realShow() : { chats: [{ id: "c1", home: true, homeOf: "owner", closed: false, title: MARK, lastAssistantMessage: MARK }] })) });
   const shownAnswer = await o.agentShow(SID);
-  assert.deepEqual(shownAnswer, { orcaSessionId: SID, places: [{ orcaSessionId: SID, state: "done" }] });
-  assert.deepEqual(await o.botChats("b"), { chats: [{ id: "c1", home: true, homeOf: "owner" }] });
+  assert.deepEqual(shownAnswer, { orcaSessionId: SID, kind: "chat", places: [{ orcaSessionId: SID, kind: "chat", state: "done" }] });
+  assert.deepEqual(await o.botChats("b"), { chats: [{ id: "c1", home: true, homeOf: "owner", closed: false }] });
   assert.ok(!JSON.stringify([shownAnswer]).includes(MARK));
 });
 
@@ -416,7 +418,7 @@ test("orca wrapper: a broken answer or a failed call never carries the text", as
 });
 
 test("bot seat on the real wrapper: the text reaches no log line, receipt record or mail", async () => {
-  const o = makeOrca({ cli: "orca", exec: fakeCli((args) => (args[0] === "agent" ? { ...realShow(), orcaSessionId: SID } : { chats: [{ id: SID, home: true, homeOf: "owner", title: MARK }] })) });
+  const o = makeOrca({ cli: "orca", exec: fakeCli((args) => (args[0] === "agent" ? { ...realShow(), orcaSessionId: SID } : { chats: [{ id: SID, home: true, homeOf: "owner", closed: false, title: MARK }] })) });
   const b = bot();
   const orca = { ...b.seat.orca, botChats: (x) => o.botChats(x), agentShow: (x) => o.agentShow(x) };
   b.seat.orca = orca;

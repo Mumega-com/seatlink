@@ -295,7 +295,25 @@ accepted:
   for a batch that holds a test message and only then. Only state `done` counts as idle. `working`,
   `blocked`, `waiting`, an unknown value, a missing chat, an error, a look that takes over 5
   seconds, or a remote bot (`bot_on`) means the notice goes out as usual and **no** confirmation is
-  sent. A paused bot refuses the mail, so none is sent either.
+  sent. A paused bot refuses the mail, so none is sent either. Only a chat counts: an `orca agent show`
+  answer whose `kind` is not `chat` (at the top or in a place) cannot be told, so it is not idle;
+- **the same chat must take the notice.** After Orca accepted the mail it names the mail's run
+  (`run_id`, which must agree with `to_handle`). Seatlink then asks the run's inbox (`orca
+  orchestration inbox`, 250 ms between questions, at most 15 questions, 10 seconds in all) until
+  the row of exactly this mail, addressed to exactly this run, says `handled: true`. After that it reads the
+  bot's chats and the run (`orca orchestration run-show`) once more. It confirms only if the Home chat
+  (or the seat's own chat) is still the one that was idle and still open, and the run did not change hands
+  since just before the look: either `consumer_generation` is 1 and `created_at` equals `updated_at`, or `updated_at`
+  lies in a whole second before the second of that moment. Anything missing, odd, unreadable, twice or too late
+  means no confirmation, with one log line without ids (for example `the bot's Home chat changed
+  meanwhile`). The mail itself is sent exactly as before; none of this delays it, the cursor or the next
+  notice.
+
+  What this proves, and what it rests on: that the chat that was idle was the chat that took the notice,
+  not another one that became the Home chat meanwhile. It rests on how Orca moves a run when a Home chat
+  is replaced: in one step it hands the run to the new chat, raises `consumer_generation` by one and sets
+  `updated_at`, and only then drops mails (a dropped mail also reads as `handled`). If Orca changes
+  that, this check must be looked at again.
 
 Observe mode sends nothing. At most one confirmation per test per process (the newest 200 test ids
 are remembered), and at most 15 confirmation requests in 10 minutes for the whole process, repeats
@@ -307,7 +325,8 @@ A failure of this part never repeats or loses a notice and never moves the curso
 holds a test message the look at the chat of a bot seat may delay the notice by up to 5 seconds; any
 other batch is not delayed. The
 seat does not wait for the confirmation, and stopping the service waits for one on its way for 2
-seconds at most. The log has one line
+seconds at most; a stop during the proof that the same chat took the notice ends it at once, with no
+question left running and no confirmation. The log has one line
 per test: confirmed, or not confirmed with the reason. `seatlink doctor` does not report it (no
 obvious place for it).
 
