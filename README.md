@@ -42,7 +42,7 @@ It says `Not approved:` and a bot's name? Sign that bot in to mupot under the sa
 
 1. Create the bot in Orca and sign it in to mupot, with the same name.
 2. Seatlink asks mupot for it within about 5 minutes. mupot sends you no notice of this.
-3. In mupot, open the bot's page, press **Set up wake**, then **Confirm: wake <bot> on <computer>**
+3. In mupot, open the bot's page, press **Set up wake**, then **Confirm: wake \<bot> on \<computer>**
    (sign in again if asked).
 4. The bot is woken within about 10 minutes. **Test wake** on the same page proves it.
 
