@@ -168,7 +168,7 @@ test("approved but no bot granted yet: init says it waits for the admin to appro
   const io = makeTestIo(["", "", "y"]);
   assert.equal(await main(["init", "--no-service"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 0, io.text());
   // Served by the background service: it checks only until its first bots are approved.
-  assert.match(io.text(), /Waiting for your admin to approve your bots\.\n  The background service keeps checking and wakes each bot once it is approved, also a bot you add later: you do not have to run seatlink again for it\./);
+  assert.match(io.text(), /Waiting for the approval of your bots, on the bot's page in mupot\.\n  The background service keeps checking and wakes each bot once it is approved, also a bot you add later: you do not have to run seatlink again for it\./);
   // Served by the Orca plugin: nothing looks bots up by itself, and init says so.
   const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
   delete cfg.serve;
@@ -176,7 +176,7 @@ test("approved but no bot granted yet: init says it waits for the admin to appro
   fs.writeFileSync(b.cfgFile, JSON.stringify(cfg), { mode: 0o600 });
   const io2 = makeTestIo(["", "", "y"]);
   assert.equal(await main(["init", "--no-service"], { io: io2, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 0, io2.text());
-  assert.match(io2.text(), /Waiting for your admin to approve your bots\.\n  In Orca plugin mode seatlink does not look up bots by itself: once your admin has approved them, run seatlink connect --plugin\./);
+  assert.match(io2.text(), /Waiting for the approval of your bots, on the bot's page in mupot\.\n  In Orca plugin mode seatlink does not look up bots by itself: once they are approved, run seatlink connect --plugin\./);
   assert.doesNotMatch(io2.text(), /keeps checking/, "plugin mode makes no promise it cannot keep");
   assert.deepEqual(JSON.parse(fs.readFileSync(b.cfgFile, "utf8")).fleets[0].seats, []);
 });
@@ -305,7 +305,7 @@ test("doctor, before any bot: approved with no grant says it waits for the admin
   const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, fallback: async () => json(200, []) });
   const io = makeTestIo();
   assert.equal(await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 1);
-  assert.match(io.text(), /mupot has approved this computer\. Waiting for your admin to approve your bots\./);
+  assert.match(io.text(), /mupot has approved this computer\. Waiting for the approval of your bots, on the bot's page in mupot\./);
   srv.grant(GUEST_HOST, BOT_GRANT);
   const io2 = makeTestIo();
   await main(["doctor"], { io: io2, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) });
@@ -529,7 +529,7 @@ test("doctor in Orca plugin mode says connect must run again for bots approved l
   const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, fallback: async () => json(200, []) });
   const io = makeTestIo();
   assert.equal(await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 1);
-  assert.match(io.text(), /In Orca plugin mode seatlink does not look up bots by itself: once your admin has approved them, run seatlink connect --plugin\./);
+  assert.match(io.text(), /In Orca plugin mode seatlink does not look up bots by itself: once they are approved, run seatlink connect --plugin\./);
   srv.grant(GUEST_HOST, BOT_GRANT);
   const io2 = makeTestIo();
   assert.equal(await main(["doctor"], { io: io2, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 1);

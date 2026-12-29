@@ -458,8 +458,8 @@ const notDone = "Not done yet: no bot is woken. Run `seatlink doctor` to see wha
 
 const notReady = [
   ["the bot is paused", { paused: true }, "Alpha: not ready, it is paused in Orca. Unpause it there."],
-  ["mupot refuses one bot", { wrapFetch: ticket((i) => json(200, { ticket: "t", agents: [], refused: JSON.parse(i.body).agents.map((agent) => ({ agent, reason: "not_granted" })) })) }, "Alpha: not ready, mupot does not let this computer wake it. Ask your admin; `seatlink doctor` says why."],
-  ["mupot refuses them all", { wrapFetch: ticket(() => json(403, { error: "forbidden" })) }, "Alpha: not ready, mupot does not let this computer wake it. Ask your admin; `seatlink doctor` says why."],
+  ["mupot refuses one bot", { wrapFetch: ticket((i) => json(200, { ticket: "t", agents: [], refused: JSON.parse(i.body).agents.map((agent) => ({ agent, reason: "not_granted" })) })) }, "Alpha: not ready, mupot does not let this computer wake it. `seatlink doctor` says why and what to do."],
+  ["mupot refuses them all", { wrapFetch: ticket(() => json(403, { error: "forbidden" })) }, "Alpha: not ready, mupot does not let this computer wake it. `seatlink doctor` says why and what to do."],
   ["mupot does not answer", { wrapFetch: ticket(() => { throw new Error("offline"); }) }, "Alpha: approved, but mupot could not be asked just now. Run `seatlink doctor` in a minute."],
   ["the service does not run", { stopped: true }, "Alpha: not ready, the background service is not running. Run `seatlink doctor`."],
   ["its fleet only watches", { watch: true }, "Alpha: watched only (mode in fleets.json), mail does not wake it"],

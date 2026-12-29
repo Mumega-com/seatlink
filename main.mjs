@@ -24,7 +24,7 @@ import os from "node:os";
 import path from "node:path";
 import { createSeatlink } from "./lib/service.mjs";
 import { buildConfig, listBots, slug } from "./lib/setup/init.mjs";
-import { approveHereLine, checkPluginModeBlockers, handbackGuidance, openVerifiedUrl, preparePairing, recheckConfigBeforeSave, resolveManagedFleetSeats } from "./lib/setup/connect.mjs";
+import { approveHereLine, checkPluginModeBlockers, handbackGuidance, openVerifiedUrl, preparePairing, recheckConfigBeforeSave, resolveManagedFleetSeats, seatsRefused } from "./lib/setup/connect.mjs";
 import { serviceStatus } from "./lib/setup/service-install.mjs";
 import { runCommand } from "./lib/setup/version.mjs";
 import { makeOrca, resolveOrcaCli } from "./lib/orca.mjs";
@@ -363,7 +363,8 @@ export default async function activate(ctx, overrides = null) {
       bots,
       fleetName,
       service: false,
-      disabledSeats,
+      // A seat that is being asked for stays in the file: the approval is for it.
+      disabledSeats: [...disabledSeats, ...(prep.approval?.ok ? seatsRefused(freshOld, { host: prep.host, lookup: prep.lookup, refusals: prep.refusals }, "not_granted").filter((s) => freshPrev?.seats?.includes(s)) : [])],
       stopped: stoppedSeats(freshOld, { host: prep.host, granted: prep.lookup.granted, stopped: prep.lookup.stopped }),
     });
     delete nextConfig.serve;

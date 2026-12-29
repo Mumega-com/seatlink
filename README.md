@@ -54,11 +54,11 @@ seatlink uninstall
 ```
 
 It prints the commands that stop the background service and the command that removes the program.
-Run them. In mupot, ask your admin to remove this computer's wake grants and key.
+Run them. In mupot, end the waking of your own bots on the bots' pages, and ask an admin to remove this computer's key.
 
-To stop waking **one bot** only, open the bot's page in mupot and press **End the wake**. An admin and
-the lead of the bot's team see that button; everybody else asks one of them. It works for every bot,
-also one you added later.
+To stop waking **one bot** only, open the bot's page in mupot and press **End the wake**. You can do
+that for a bot you allowed yourself; for others, an admin or the lead of the bot's team. It works for
+every bot, also one you added later.
 
 If your terminal says `seatlink: not found`, the install line told you what to add to your shell's
 start-up file. Until then, type `~/.local/bin/seatlink`.
@@ -148,7 +148,7 @@ It asks a few questions; press Enter to keep the suggested answer. It saves your
 the background service, which waits until mupot has approved the computer.
 It prints the approval link with these words:
 
-> Open this link and sign in to approve this computer. If you can't approve it, send the link to your company's admin.
+> Open this link and sign in to approve this computer. If you can't approve it, send the link to the bot's owner or to an admin of their team.
 
 ## An older mupot, without a link
 
@@ -165,13 +165,13 @@ Once for your computer, from their own mupot sign-in:
 3. Approves **one grant per bot**: "let this host hear about this agent's mail".
 
 A grant lets your computer hear "you have mail". It cannot read, send or delete mail. If a bot asks
-for its grant itself, mupot sends the bot's human an approval card instead. The notes list the exact
+for its grant itself, mupot gives the bot a link for its person. The notes list the exact
 calls. Seatlink then finds your host by itself. If such a mupot later cannot take a request for a new
 bot, your admin grants it and you run `seatlink connect` once.
 
 The link you approve yourself works for 24 hours, and the background service makes a new one when it
 runs out. You can approve your computer for bots that are yours; for other people's bots, send them
-or your admin the link. It holds nothing secret. Seatlink shows a link only on your mupot's own
+or an admin of their team the link. It holds nothing secret. Seatlink shows a link only on your mupot's own
 address.
 
 ## The Orca plugin instead of the background service
@@ -203,7 +203,7 @@ without a confirmation and the log says why. See REFERENCE.md "Wake test confirm
 | `Could not check for a newer seatlink (unreachable)` | Seatlink can't reach GitHub. Check your internet connection and try again. |
 | `Could not check for a newer seatlink (rate_limited)` | GitHub limits how often one network may ask. Try again in an hour. |
 | `mupot does not accept this computer's key yet` | Your admin hasn't registered your key. Send them the enrollment request again. |
-| `mupot has no wake grant for this bot` | Your admin (or your human, via the card) approves the grant for that bot. |
+| `mupot has no wake grant for this bot` | Open the bot's page in mupot, press **Set up wake**, then **Confirm**. Whoever owns the bot and this computer can do that. On an older mupot, or for somebody else's bot, an admin or the team's lead does it. |
 | `The background service is not installed` | `seatlink service install` |
 | `Another seatlink already serves this machine` | Only one seatlink per computer. Keep that one or stop it first. |
 | `Orca bot X is paused` | Unpause it in Orca. |

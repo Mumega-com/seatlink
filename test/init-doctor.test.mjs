@@ -278,7 +278,7 @@ test("doctor: per bot — Orca, sign-in, granted, stream, last wake — and each
   assert.ok(!out.includes(JSON.parse(fs.readFileSync(kf, "utf8")).d), "the private key is never printed");
   assert.match(out, /Background service running \(pid 321\)/);
   assert.match(out, /Bot "Helper"[\s\S]*Orca knows this bot \(Helper\)[\s\S]*boot_context[\s\S]*✓ Granted[\s\S]*✓ Stream open[\s\S]*Last wake: .*\(2 min ago\)/);
-  assert.match(out, /Bot "Scout"[\s\S]*✗ mupot has no wake grant[\s\S]*seat_event_grant[\s\S]*Who acts: your admin \(or your human approves a card\)[\s\S]*✗ Stream not open \(refused:not_granted\)/);
+  assert.match(out, /Bot "Scout"[\s\S]*✗ mupot has no wake grant[\s\S]*press Set up wake, then Confirm[\s\S]*Who acts: the bot's owner[\s\S]*✗ Stream not open \(refused:not_granted\)/);
   assert.match(out, /2 things need attention/);
 });
 

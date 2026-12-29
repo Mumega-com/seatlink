@@ -403,7 +403,7 @@ test("doctor, not approved yet: the link and the code come first, and it exits 1
     assert.ok(out.includes(APPROVE_WORDING), `seats=${seats}\n${out}`);
     assert.match(out, /^https:\/\/mupot\.mumega\.com\/computers\/approve\/creq_[0-9a-f]{32}/m);
     assert.ok(out.includes(`Code: ${contractCode("mumega", b.x)} (the page shows the same code)`));
-    assert.match(out, /Who acts: you or your admin/);
+    assert.match(out, /Who acts: you or the bot's owner/);
     assert.equal(srv.calls.filter((c) => c.url.endsWith("/approval-request")).length, 1);
   }
   const off = guestHome();
@@ -510,11 +510,11 @@ const doorCalls = (srv) => srv.calls.filter((c) => c.url.endsWith("/approval-req
 const names = (c) => c.body.bots.map((x) => x.name);
 
 test("the wording is true either way and pinned: README step 3, the CHANGELOG, the screen and the file all carry it", () => {
-  assert.equal(APPROVE_WORDING, "Open this link and sign in to approve this computer. If you can't approve it, send the link to your company's admin.");
+  assert.equal(APPROVE_WORDING, "Open this link and sign in to approve this computer. If you can't approve it, send the link to the bot's owner or to an admin of their team.");
   const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8");
   const changelog = fs.readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
   assert.ok(readme.includes(APPROVE_WORDING), "README step 3");
-  assert.ok(changelog.includes(APPROVE_WORDING), "CHANGELOG 0.2.5");
+  assert.ok(changelog.includes(APPROVE_WORDING), "CHANGELOG 0.3.0");
   for (const f of [readme, changelog, fs.readFileSync(new URL("../lib/approval-link.mjs", import.meta.url), "utf8")]) {
     assert.doesNotMatch(f, /you, for your own bots|you can approve it yourself/i, "no promise that a person may approve their own computer");
   }

@@ -207,6 +207,7 @@ function startServing(granted, grantDeps) {
     const stopWatch = new AbortController();
     watchGrants({
       config: fileConfig, current: granted, ...grantDeps, log, signal: stopWatch.signal, sleep: abortableSleep,
+      transports: () => new Map([...service.seats.values()].map((s) => [s.agent, s.transport])),
       onChange: async (res) => {
         if (fenced()) return;
         log(`mupot approved ${res.added.length ? res.added.join(", ") : "new bots"}: restarting to wake them`);

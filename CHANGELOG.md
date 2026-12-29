@@ -18,6 +18,11 @@ newer seatlink is refused with a plain message instead of being misread.
 - One bot that cannot be approved no longer stops the others.
 - Running `connect` again keeps the bots that work.
 - mupot's "Test wake" can now be confirmed for an Orca bot.
+- A bot that is in your config but has no permission yet is now asked for, like a new one.
+- The messages no longer send you to an admin for what the owner of a bot and computer can do in mupot. The line under an approval link now reads:
+
+  > Open this link and sign in to approve this computer. If you can't approve it, send the link to the bot's owner or to an admin of their team.
+
 
 ### Before you update
 What can behave differently on a computer that works today:
@@ -28,7 +33,7 @@ What can behave differently on a computer that works today:
   file. Of two that both wake, the later keeps the name, as before, and the log names the other.
 - **The background service asks mupot for new bots by itself.** It sends the names and Orca ids of bots
   that are not woken yet, so requests you did not make by hand appear in mupot. To keep a bot from
-  being woken, press "End the wake" on its page in mupot (an admin or the bot's team lead), set `"enabled": false` on its seat in the
+  being woken, press "End the wake" on its page in mupot (if you allowed it yourself; otherwise an admin or the bot's team lead), set `"enabled": false` on its seat in the
   fleet seatlink manages, or pause it in Orca.
 - **The service restarts itself (exit 76) for newly approved bots**, not only for the first. A service
   you set up by hand has to restart on a non-zero exit, or it stops waking at that moment. `update`

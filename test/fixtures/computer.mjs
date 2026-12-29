@@ -48,7 +48,7 @@ export function world({ bots, granted, stopped = [], fleets, extra = {}, server 
   const srv = approvalServer({ tenant: TENANT, publicOrigin: API, allowAddBots: true, clock: () => Math.floor(clock.t / 1000), ...server });
   const g = granted ?? [], st = [...stopped];
   // whoami with mutable lists
-  const w = { home, x, clock, srv, bots, granted: g, stopped: st, asked: [], who: 0, enrolled, linkBots: new Map() };
+  const w = { home, x, clock, srv, bots, granted: g, stopped: st, asked: [], who: 0, enrolled, linkBots: new Map(), refusals: {}, sent: [] };
   w.fetchImpl = async (url, init) => {
     const u = String(url);
     if (u.endsWith("/whoami")) {
@@ -57,11 +57,17 @@ export function world({ bots, granted, stopped = [], fleets, extra = {}, server 
       const j = w.enrolled ? { ok: true, agent_id: HOST_ID, tenant: TENANT, granted: w.granted, stopped: w.stopped } : { error: "not_enrolled" };
       return new Response(JSON.stringify(j), { status: w.enrolled ? 200 : 404, headers: { "content-type": "application/json" } });
     }
-    if (u.endsWith("/ticket")) return new Response(JSON.stringify({ ok: true, ticket: "t", agents: JSON.parse(init.body).agents, refused: [] }), { status: 200, headers: { "content-type": "application/json" } });
+    // `refusals`: agent id → the reason mupot's ticket gives for not serving it to this computer.
+    if (u.endsWith("/ticket")) {
+      const { agents } = JSON.parse(init.body);
+      const refused = agents.filter((a) => w.refusals[a]).map((a) => ({ agent: a, reason: w.refusals[a] }));
+      return new Response(JSON.stringify({ ok: true, ticket: "t", agents: agents.filter((a) => !w.refusals[a]), refused }), { status: 200, headers: { "content-type": "application/json" } });
+    }
     if (u.endsWith("/approval-request")) {
       const b = JSON.parse(init.body);
       const rec = { hour: +((clock.t - clock.start) / HOUR).toFixed(3), v: b.sig_version ?? 1, bots: b.bots.map((q) => q.name) };
       w.asked.push(rec);
+      w.sent.push(b.bots);
       if (realFilter && w.enrolled && !(b.sig_version && server.v1Only)) {
         // mupot filterAddBots: a requested bot already granted / stopped by name is dropped; none left: 409
         const names = new Set([...w.granted, ...w.stopped.map((s) => s._agent)].filter(Boolean).flatMap((a) => [a.name.toLowerCase(), a.slug]));
@@ -108,7 +114,9 @@ export function world({ bots, granted, stopped = [], fleets, extra = {}, server 
       res.current = current;
       const ac = new AbortController();
       let changed = null;
-      await watchGrants({ ...deps, current, signal: ac.signal, now: () => clock.t, log: (l) => res.logs.push(l), onChange: async (r) => { changed = r; res.restarts.push({ hour: +((clock.t - clock.start) / HOUR).toFixed(2), added: r.added, listed: r.botsListed }); },
+      // What the running service's channel says of each agent it was refused.
+      const transports = () => new Map(Object.entries(w.refusals).map(([agent, why]) => [agent, `refused:${why}`]));
+      await watchGrants({ ...deps, current, transports, signal: ac.signal, now: () => clock.t, log: (l) => res.logs.push(l), onChange: async (r) => { changed = r; res.restarts.push({ hour: +((clock.t - clock.start) / HOUR).toFixed(2), added: r.added, listed: r.botsListed }); },
         sleep: async (ms) => { clock.t += ms; res.sleeps++; await tick((clock.t - clock.start) / HOUR, w, ms); if (clock.t >= end || clock.t >= nextBoot) ac.abort(); } });
       if (changed) { clock.t += 30_000; continue; }
       if (clock.t >= nextBoot) { nextBoot += restartEveryHours * HOUR; continue; }
