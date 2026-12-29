@@ -299,16 +299,16 @@ for (const [title, enrolled] of [["one bot", [ALPHA]], ["no bot", []]]) {
   });
 }
 
-test("a seat switched off in a hand-made fleet is not asked for", async () => {
+test("a seat switched off in a hand-made fleet does not hold its bot back", async () => {
   const s = setup({ names: ["Alpha", "Beta", "Scratch"], enrolled: [ALPHA] });
   fs.writeFileSync(cfgFile(s.home), JSON.stringify({
     config_version: 1, serve: "headless", serve_lock: true, mupot_api_url: API, mupot_tenant: TENANT,
     fleets: [{ name: "hand", host: "example-host", seats: [{ seat: "s", mupot_agent_id: "aaaaaaaa-0000-4000-8000-000000000009", bot_id: "bot-scratch", enabled: false }] }],
   }));
   assert.equal(await s.go(), 0, s.io.text());
-  assert.deepEqual(s.srv.calls.map((c) => c.body.bots.map((b) => b.name)), [["Beta"]]);
+  assert.deepEqual(s.srv.calls.map((c) => c.body.bots.map((b) => b.name)), [["Beta", "Scratch"]]);
   assert.deepEqual(
     discoverableBots({ config: s.config(), host: "example-host", bots: { ok: true, bots: ["Alpha", "Beta", "Scratch"].map(bot) }, granted: [ALPHA] }).map((b) => b.name),
-    ["Beta"],
+    ["Beta", "Scratch"],
   );
 });

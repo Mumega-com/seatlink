@@ -503,9 +503,9 @@ test("a bot a hand-made fleet already uses is never given a newly granted agent 
   const out = withGrantedSeats(config, { host: "testbox", hostAgentId: GUEST_HOST, granted: [scoutAgent, BOT_GRANT], bots: [OTHER_BOT, ORCA_BOT] });
   assert.deepEqual(out.config.fleets[1].seats.map((s) => [s.bot_id, s.mupot_agent_id]), [[ORCA_BOT.id, BOT_AGENT]]);
   assert.deepEqual(out.unmatched.map((a) => a.agent_id), [scoutAgent.agent_id]);
-  // A bot a person switched off is not woken by another seat either.
+  // A disabled hand-made seat does not hold its bot.
   const off = { ...config, fleets: [{ ...hand, seats: [{ ...hand.seats[0], enabled: false }] }, ...cfg.fleets] };
-  assert.deepEqual(withGrantedSeats(off, { host: "testbox", hostAgentId: GUEST_HOST, granted: [scoutAgent], bots: [OTHER_BOT] }).added, []);
+  assert.deepEqual(withGrantedSeats(off, { host: "testbox", hostAgentId: GUEST_HOST, granted: [scoutAgent], bots: [OTHER_BOT] }).added, ["Scout"]);
   // init: the same, and an agent the hand-made fleet already wakes is left to it (no failure).
   fs.writeFileSync(b.cfgFile, JSON.stringify(config), { mode: 0o600 });
   const handAgent = { agent_id: hand.seats[0].mupot_agent_id, slug: "scout", name: "Scout", runtime: "" };

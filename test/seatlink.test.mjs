@@ -274,6 +274,16 @@ test("service: fleets for another host are not served, and a UUID is served once
   assert.deepEqual([...svc.seats.keys()], ["seat-claude"]);
 });
 
+test("service: an agent a watch-only fleet also names is served by the fleet that wakes it", () => {
+  const config = { fleets: [
+    { name: "watch", host: "h", mode: "observe", seats: [{ ...spec, seat: "watched" }] },
+    { name: "f", managed_by: "seatlink init", host: "h", mode: "live", seats: [spec] },
+  ] };
+  const svc = createSeatlink({ config, orca: fakeOrca(), log: () => {}, host: "h", registry: {}, herdrRunning: () => false });
+  assert.deepEqual([...svc.seats.keys()], ["seat-claude"]);
+  assert.equal(svc.seats.get("seat-claude").live, true);
+});
+
 // ---------------------------------------------------------------- fleet event channel
 
 class FakeWS {

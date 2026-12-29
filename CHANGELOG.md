@@ -21,15 +21,21 @@ newer seatlink is refused with a plain message instead of being misread.
   approved too.
 - **A request that ran out is made again, by the background service only,** with a mupot that takes
   requests for more bots, once the one before has run out. The plugin does not do this: run
-  connect again. A bot that is switched off or paused is not asked for. A bot you stopped in mupot is
+  connect again. A paused bot, or one switched off in the fleet seatlink manages, is not asked for. A bot you stopped in mupot is
   left out when seatlink still knows it had a seat for it; otherwise mupot refuses the request.
 - **Running `connect` or `init` again keeps what worked.** A bot that is on keeps its seat while mupot
   still grants its agent and the bot is still in Orca, also when the match is no longer clear (two agents
   that fit, a grant that names a bot Orca does not have): connect names it and removes nothing. It is
   removed when its agent is stopped or no longer granted, when the bot is gone from Orca, when you
-  switched it off, or when a fleet you made yourself wakes that bot or agent. Fleets of other computers in the same file stay as they are, and so do keys you set
+  switched that seat off, or when a fleet you made yourself (mode `live`) wakes that bot or agent. Fleets of other computers in the same file stay as they are, and so do keys you set
   by hand on the fleet seatlink manages. When a stopped bot had a seat, the fleet remembers it in
   `stopped_seats`. When Orca's list cannot be read, the service changes nothing and does not restart.
+- **A switched-off seat in a fleet you made yourself says only that that fleet does not wake the bot,**
+  as before, so a bot can be moved to `seatlink connect`. Only a seat switched off in the fleet seatlink
+  manages means "do not wake this bot", and a seat that is on for the same bot still counts. A fleet that
+  only watches (`observe`) does not keep the fleet that wakes from serving an agent. A fleet of another
+  computer in the same file no longer counts as serving an agent here. When a bot is left out because it
+  is switched off, or because its agent was stopped in mupot, the command says so.
 - **Seatlink confirms a wake test for Orca bots and mail seats.** mupot's "Test wake" button sends a
   test message; once seatlink has passed its notice on to an Orca bot (or a mail seat) whose chat was
   idle, it sends a signed confirmation (`POST /api/fleet/events/wake-receipt`). Only Orca bots, and mail

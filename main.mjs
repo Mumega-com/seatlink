@@ -30,7 +30,7 @@ import { runCommand } from "./lib/setup/version.mjs";
 import { makeOrca, resolveOrcaCli } from "./lib/orca.mjs";
 import { SIBLING_CONFIG, writeConfigFile } from "./lib/config-file.mjs";
 import { handbackEnabled } from "./lib/host-identity.mjs";
-import { MANAGED_BY, adoptRenamed, keptAsItWas, stoppedSeats } from "./lib/grant-seats.mjs";
+import { MANAGED_BY, adoptRenamed, keptAsItWas, leftOutStopped, stoppedSeats } from "./lib/grant-seats.mjs";
 import { hasManagedFleet } from "./lib/grant-watch.mjs";
 import { LOG_FILE, STATE_DIR, appendLine, loadConfig, thisHost } from "./lib/state.mjs";
 import { inspectServeLock, makeServeLock, guardServe, serveMode, serveLockEnabled } from "./lib/serve-lock.mjs";
@@ -389,7 +389,8 @@ export default async function activate(ctx, overrides = null) {
     const more = notApproved.length - inRequest.length;
     const restLine = (notApproved.length
       ? `\nNot approved yet: ${inRequest.join(", ")}. Approve at ${prep.approval.url} (Code: ${prep.approval.code}), then run "Mupot Seatlink: Connect this computer" again.${more > 0 ? ` ${more} more ${more === 1 ? "bot is" : "bots are"} not in this request; the next run asks for ${more === 1 ? "it" : "them"}.` : ""}`
-      : "") + unclear.map((k) => `\n${keptAsItWas(k.name)}`).join("");
+      : "") + unclear.map((k) => `\n${keptAsItWas(k.name)}`).join("")
+      + leftOutStopped(freshOld, { host: prep.host, granted: prep.lookup.granted, stopped: prep.lookup.stopped, bots: prep.listed.bots, served: bots }).map((l) => `\n${l}`).join("");
     const body = `${prep.host} is connected and serving ${bots.length} bot${bots.length === 1 ? "" : "s"}${bots.length ? ` (${bots.map((b) => b.name).join(", ")})` : ""}. Code: ${prep.localCode}${restLine}\n${hbLine}${prep.addBotsNote ? `\n${prep.addBotsNote}` : ""}`;
     await notify(body);
     const opened = notApproved.length ? await openApproval() : null;

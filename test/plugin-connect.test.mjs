@@ -727,7 +727,7 @@ test("main.mjs connect: names a seat it keeps without a clear match, and a stopp
   const { commands, notes } = await activateWith({ run: fakeBotRun(AB), fetchImpl, openBrowser: async () => ({ ok: true }) });
   const res = await commands.connect({ url: API, tenant: TENANT });
   assert.equal(res.saved, true, notes.at(-1).body);
-  assert.match(notes.at(-1).body, /Kept Alpha as it was: what mupot grants does not point to it clearly\./);
+  assert.match(notes.at(-1).body, /Kept Alpha as it was: what mupot grants does not lead to this bot alone\./);
   assert.deepEqual(savedFleet().seats.map((s) => s.bot_id), ["bot-alpha"]);
   assert.deepEqual(savedFleet().stopped_seats?.map((s) => s.bot_id), ["bot-beta"]);
   await main.deactivate();
