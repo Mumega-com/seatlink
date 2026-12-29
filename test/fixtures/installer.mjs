@@ -56,7 +56,7 @@ export const script = (base, sha256 = sha(GOOD)) => renderInstall({ version: VER
 
 export const FAKE_NPM = `#!/bin/sh
 echo "npm $*" >> "$FAKE_LOG"
-prefix=$FAKE_PREFIX
+prefix=\${npm_config_prefix:-$FAKE_PREFIX}
 prev=''; for a in "$@"; do [ "$prev" = --prefix ] && prefix=$a; prev=$a; file=$a; done
 case "$1 $2" in
   "root -g") echo "$prefix/lib/node_modules" ;;

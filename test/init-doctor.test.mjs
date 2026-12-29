@@ -204,7 +204,7 @@ test("init refuses: a bad agent id, an unknown bot, an agent another fleet alrea
   assert.equal(await main(["init", "--yes", "--bot", `Nobody=${A}`], { io, ...deps(home) }), 1);
   assert.match(io.text(), /no Orca bot "Nobody"/);
   fs.mkdirSync(path.dirname(cfgFile(home)), { recursive: true });
-  fs.writeFileSync(cfgFile(home), JSON.stringify({ fleets: [{ name: "hand", host: "guestbox", seats: [{ seat: "s", mupot_agent_id: A, enabled: true }] }] }));
+  fs.writeFileSync(cfgFile(home), JSON.stringify({ fleets: [{ name: "hand", host: "guestbox", mode: "live", seats: [{ seat: "s", mupot_agent_id: A, enabled: true }] }] }));
   io = makeTestIo();
   assert.equal(await main(["init", "--yes", "--bot", `Helper=${A}`], { io, ...deps(home) }), 1);
   assert.match(io.text(), /already woken by seat "s"/);

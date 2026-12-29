@@ -65,6 +65,24 @@ for (const [where, dir] of [["npm's global folder", (c) => c.prefix], ["~/.local
   });
 }
 
+test("an installation only Seatlink's own service knows of is updated, not made a second time", { skip: process.platform !== "linux" }, async () => {
+  const c = computer();
+  const other = path.join(c.d, "other node"); // as under another Node version: not in PATH, not npm's folder of today
+  c.put(other);
+  ownService(c);
+  const unit = path.join(c.home, ".config/systemd/user", UNIT_NAME);
+  fs.writeFileSync(unit, fs.readFileSync(unit, "utf8").replace("ExecStart=node run-headless.mjs", `ExecStart="node" "${path.join(other, "lib/node_modules/mupot-seatlink/run-headless.mjs")}"`));
+  const s = await server();
+  const r = await run(c, script(s.base));
+  s.close();
+  assert.equal(r.code, 0, r.out);
+  assert.equal(c.version(other), VERSION, r.out);
+  assert.ok(!fs.existsSync(path.join(c.prefix, "lib/node_modules/mupot-seatlink")), "no second copy in npm's folder");
+  assert.ok(!fs.existsSync(c.share), "nor below ~/.local");
+  assert.ok(r.out.includes(`in a terminal: ${other}/bin/seatlink connect`), r.out);
+  nothingLeft(c);
+});
+
 test("an installation your user cannot change is left alone", { skip: process.getuid() === 0 }, async () => {
   const c = computer();
   c.put(c.prefix);

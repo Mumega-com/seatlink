@@ -16,7 +16,8 @@ newer seatlink is refused with a plain message instead of being misread.
 - **One line to install,** from the first release that carries `install.sh`:
   `curl -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/install.sh | sh`. The script
   is short; read it first if you like. It needs Node 22 and asks for no sudo. It installs one fixed
-  version and checks its SHA-256, updates an installation that is there already, leaves a git checkout
+  version and checks its SHA-256, updates an installation that is there already (also one only the
+  background service knows of, under another Node version), leaves a git checkout
   and a hand-made service alone, and starts `seatlink connect`. Where npm's global folder cannot be
   written to, Seatlink goes to `~/.local/share/seatlink` with a link in `~/.local/bin`.
 - **An approved computer keeps going when mupot cannot be asked about new bots.** `seatlink connect`
@@ -41,10 +42,16 @@ newer seatlink is refused with a plain message instead of being misread.
   `stopped_seats`. When Orca's list cannot be read, the service changes nothing and does not restart.
 - **A switched-off seat in a fleet you made yourself says only that that fleet does not wake the bot,**
   as before, so a bot can be moved to `seatlink connect`. Only a seat switched off in the fleet seatlink
-  manages means "do not wake this bot", and a seat that is on for the same bot still counts. A fleet that
-  only watches (`observe`) does not keep the fleet that wakes from serving an agent. A fleet of another
-  computer in the same file no longer counts as serving an agent here. When a bot is left out because it
-  is switched off, or because its agent was stopped in mupot, the command says so.
+  manages means "do not wake this bot", and a seat that is on for the same bot still counts.
+- **A fleet you made yourself that only watches (`observe`) holds neither a bot nor an agent.** The
+  fleet that wakes gets a seat for what it names, at the start, in every command and with
+  `grant_reload`, and of two seats for one agent or with one name the one that wakes is kept, in either
+  order in the file (the log names the seat left out). A fleet of another computer in the same file no
+  longer counts as serving an agent here, and `--url`, `--api` or `--tenant` cannot move the address or
+  workspace while the file holds a fleet of another computer. When a bot is left out because it is
+  switched off, or because its agent was stopped in mupot, the command says so.
+- **With more than 16 bots and none approved yet, the service makes one request and says it once,**
+  not again every minute, while no further bot fits in it.
 - **Seatlink confirms a wake test for Orca bots and mail seats.** mupot's "Test wake" button sends a
   test message; once seatlink has passed its notice on to an Orca bot (or a mail seat) whose chat was
   idle, it sends a signed confirmation (`POST /api/fleet/events/wake-receipt`). Only Orca bots, and mail

@@ -340,7 +340,7 @@ test("matching: runtime label first, then exact name or slug; two candidates ask
 test("the service's in-memory seats: only the init fleet changes, earlier seats are kept, an agent another fleet wakes is not added", () => {
   const b = guestHome({ seats: true });
   const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
-  const hand = { name: "hand", host: "testbox", seats: [{ seat: "x", mupot_agent_id: "held-elsewhere", enabled: true }] };
+  const hand = { name: "hand", host: "testbox", mode: "live", seats: [{ seat: "x", mupot_agent_id: "held-elsewhere", enabled: true }] };
   const config = { ...cfg, fleets: [hand, ...cfg.fleets] };
   const granted = [BOT_GRANT, { agent_id: "scout-agent", slug: "scout", name: "Scout", runtime: "" }, { agent_id: "held-elsewhere", slug: "s", name: "Scout", runtime: "" }];
   const out = withGrantedSeats(config, { host: "testbox", hostAgentId: GUEST_HOST, granted, bots: [ORCA_BOT, OTHER_BOT] });
@@ -497,7 +497,7 @@ test("a runtime label naming a bot this computer lacks never falls through to an
 test("a bot a hand-made fleet already uses is never given a newly granted agent (service and init)", async () => {
   const b = guestHome();
   const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
-  const hand = { name: "hand", host: "testbox", seats: [{ seat: "scout-hand", mupot_agent_id: "33333333-4444-4555-8666-777777777777", delivery_kind: "bot", bot_id: OTHER_BOT.id, bot_name: "Scout", enabled: true }] };
+  const hand = { name: "hand", host: "testbox", mode: "live", seats: [{ seat: "scout-hand", mupot_agent_id: "33333333-4444-4555-8666-777777777777", delivery_kind: "bot", bot_id: OTHER_BOT.id, bot_name: "Scout", enabled: true }] };
   const config = { ...cfg, fleets: [hand, ...cfg.fleets] };
   const scoutAgent = { agent_id: "44444444-5555-4666-8777-888888888888", slug: "scout", name: "Scout", runtime: "" };
   const out = withGrantedSeats(config, { host: "testbox", hostAgentId: GUEST_HOST, granted: [scoutAgent, BOT_GRANT], bots: [OTHER_BOT, ORCA_BOT] });

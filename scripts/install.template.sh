@@ -48,8 +48,9 @@ main() {
   [ "${sum%% *}" = "$SHA256" ] || stop 'The downloaded package does not match its checksum, so nothing was installed.'
   tar -xzf "$file" -C "$work"
 
-  # A service set up by hand stays as it is. The package's own code looks for one.
-  node --input-type=module -e '
+  # A service set up by hand stays as it is. The package's own code looks for one. For a service of
+  # Seatlink's own, it prints the folder it was installed into: under another Node version, for one.
+  there=$(node --input-type=module -e '
     const { pathToFileURL } = await import("node:url");
     const { findOtherServers, serviceStatus } = await import(pathToFileURL(process.argv[1]).href);
     const own = await serviceStatus();
@@ -58,14 +59,19 @@ main() {
       console.error(`Seatlink is set up on this computer by hand (${found.join("; ")}), so it is left alone and nothing was installed.`);
       process.exit(1);
     }
-  ' "$work/package/lib/setup/service-install.mjs" </dev/null || exit 1
+    if (own.owned) {
+      const { readFileSync } = await import("node:fs");
+      const at = /(?:"|<string>)(\/[^"<>%\\]*)\/lib\/node_modules\/mupot-seatlink\/run-headless\.mjs(?:"|<\/string>)/.exec(readFileSync(own.file, "utf8"));
+      if (at) console.log(at[1]);
+    }
+  ' "$work/package/lib/setup/service-install.mjs" </dev/null) || exit 1
 
   share="$HOME/.local/share/seatlink"
   link="$HOME/.local/bin/seatlink"
   prefix=$(npm prefix -g </dev/null)
   bin=''
   have=''
-  for b in "$(command -v seatlink || true)" "$prefix/bin/seatlink" "$link" "$share/bin/seatlink"; do
+  for b in "${there:+$there/bin/seatlink}" "$(command -v seatlink || true)" "$prefix/bin/seatlink" "$link" "$share/bin/seatlink"; do
     if [ -n "$b" ] && [ -x "$b" ] && have=$("$b" version </dev/null 2>/dev/null); then
       bin=$b
       break
@@ -73,6 +79,8 @@ main() {
   done
 
   if [ -n "$bin" ]; then
+    # npm has to work on the folder the service's installation is in.
+    if [ "$bin" = "${there:+$there/bin/seatlink}" ]; then export npm_config_prefix="$there"; fi
     case "$have" in
       *'(checkout'*) stop "Seatlink runs here from a git checkout ($bin), so it is left alone. Update it with git." ;;
       "seatlink $VERSION "*) echo "Seatlink $VERSION is installed already." ;;

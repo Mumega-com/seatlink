@@ -127,3 +127,9 @@ test("grant_reload: a request that has run out is asked again after 24 hours, no
   });
   onceADay(asked, 3);
 });
+
+test("more than 16 bots and none approved: nothing is asked or said again while no further bot fits", async () => {
+  const names = Array.from({ length: 20 }, (_, i) => `Bot${String(i).padStart(2, "0")}`);
+  const asked = await watch({ names, grants: [], hours: 3 });
+  assert.equal(asked.length, 1, JSON.stringify(asked));
+});
