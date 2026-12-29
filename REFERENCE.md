@@ -77,7 +77,8 @@ exactly as in 0.2.6. Hand-made fleets and the Orca plugin are never changed by i
   new permission, nothing written to mupot. It asks again for the life of the service (after 1 min,
   doubling to every 10 min; back to 1 min after a change). The only other request is the existing
   approval door, for local Orca bots that no seat serves and that mupot neither granted nor stopped,
-  asked once per change of that set (connect-and-wake design §5.2). Today's mupot answers an approved
+  asked once per change of that set (connect-and-wake design §5.2), and again when the request has
+  run out. Today's mupot answers an approved
   computer's door with `409 already_enrolled`; the log then names the bots and says to ask an admin.
 - **Which bot: explicit only.** An agent is served only when it maps to one Orca bot explicitly:
   1. a seat of the `seatlink init` fleet in `fleets.json` (`mupot_agent_id` + `bot_id`), which wins; or
