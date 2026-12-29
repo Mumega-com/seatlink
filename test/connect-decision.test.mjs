@@ -95,7 +95,7 @@ test("a new computer with one bot that cannot be approved saves the approved one
   assert.equal(await s.go(), 0, s.io.text());
   assert.deepEqual(s.woken(), ["Alpha"]);
   assert.ok(installed(s.run));
-  assert.ok(s.io.out.includes("  · Not approved: Scratch. When Scratch has an agent of the same name in mupot, run `seatlink connect` again."), s.io.text());
+  assert.ok(s.io.out.includes("  · Not approved: Scratch. When Scratch has an agent of the same name in mupot, run `seatlink connect` again; seatlink also asks for it again by itself."), s.io.text());
   assert.equal(s.state.polls, 2, "the answer, then one more look");
 });
 
@@ -199,7 +199,8 @@ test("a new computer approved with no bot: the config is written and the service
   assert.deepEqual(s.woken(), []);
   assert.equal(s.config().fleets[0].host_agent_id, HOST_ID);
   assert.ok(installed(s.run));
-  assert.match(s.io.text(), /Not approved: Alpha, Scratch\. Seatlink wakes no bot yet\. When they have agents of the same names in mupot, run `seatlink connect` again\./);
+  assert.match(s.io.text(), /Not approved: Alpha, Scratch\. Seatlink wakes no bot yet\. When they have agents of the same names in mupot, run `seatlink connect` again; seatlink also asks for them again by itself\./);
+  assert.equal(s.io.out.at(-1), "Not done yet: no bot is woken. Run `seatlink doctor` to see what is missing.");
   const service = createSeatlink({ config: s.config(), orca: {}, log: () => {} });
   await service.start();
   await service.stop();
@@ -213,7 +214,7 @@ test("Ctrl-C while waiting writes nothing, on a new and on an enrolled computer"
     assert.equal(await s.go(), 1, s.io.text());
     assert.equal(s.config(), null);
     assert.ok(!installed(s.run));
-    assert.match(s.io.text(), /Stopped before anything was saved/);
+    assert.match(s.io.out.at(-1), /^Nothing was saved\. Paste the same line or run `seatlink connect( --plugin)?` to go on; the link stays good until \d{4}-\d\d-\d\d \d\d:\d\d UTC\.$/, s.io.text());
   }
 });
 
@@ -359,3 +360,51 @@ function createHostKeyFor(s) {
   fs.mkdirSync(path.dirname(keyFile(s.home)), { recursive: true });
   createHostKey(keyFile(s.home));
 }
+
+// ── the last thing a person sees ─────────────────────────────────────────────────────────────
+
+// The wake channel's ticket, which the approval fake does not serve.
+const withTickets = (fetchImpl) => async (url, init) => (String(url).endsWith("/api/fleet/events/ticket")
+  ? new Response(JSON.stringify({ ticket: "t", agents: JSON.parse(init.body).agents, refused: [] }), { status: 200, headers: { "content-type": "application/json" } })
+  : fetchImpl(url, init));
+
+const approveBoth = (n, p) => { if (n === 1) { p.approveComputer(); p.grant(ALPHA); p.grant(BETA); } };
+
+test("connect ends with one plain line per bot and then what to do now", async () => {
+  const s = setup({ names: ["Alpha", "Beta"], answer: approveBoth, wrapFetch: withTickets });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.deepEqual(s.io.out.slice(-5), [
+    "",
+    "  ✓ Alpha: ready, mail wakes it from now on",
+    "  ✓ Beta: ready, mail wakes it from now on",
+    "",
+    "Done. The page you approved shows whether Alpha and Beta wake.",
+  ], s.io.text());
+  assert.equal(s.io.out.filter((l) => /^ *Code: /.test(l)).length, 1, "the code once");
+  assert.doesNotMatch(s.io.text(), /legacy name match|ticket ok|stream |handback|<company>/i);
+  const log = fs.readFileSync(path.join(s.home, "state", "seatlink.log"), "utf8");
+  assert.match(log, /connect: Alpha: orca_bot_id bot-alpha, ticket ok, stream starting, handback off/);
+});
+
+test("--verbose shows how each bot was matched and reached", async () => {
+  const s = setup({ names: ["Alpha"], args: ["--verbose"], wrapFetch: withTickets, answer: (n, p) => { if (n === 1) { p.approveComputer(); p.grant(ALPHA); } } });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.match(s.io.text(), /Alpha: orca_bot_id bot-alpha, ticket ok, stream starting/);
+  assert.equal(s.io.out.at(-1), "Done. The page you approved shows whether Alpha wakes.");
+});
+
+test("a computer approved before is told where to see it", async () => {
+  const s = setup({ names: ["Alpha"], enrolled: [ALPHA], wrapFetch: withTickets });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.equal(s.io.out.at(-1), "Done. To see it: open Alpha in mupot and press Test wake.");
+  assert.doesNotMatch(s.io.text(), /Code: /);
+});
+
+test("Ctrl-C from the terminal says nothing was saved and until when the link is good", async () => {
+  const before = process.listenerCount("SIGINT");
+  const s = setup({ answer: (n) => { if (n === 1) process.emit("SIGINT"); } });
+  assert.equal(await s.go(), 1, s.io.text());
+  assert.equal(s.config(), null);
+  assert.match(s.io.out.at(-1), /^Nothing was saved\. .* the link stays good until /);
+  assert.equal(process.listenerCount("SIGINT"), before, "the handler is gone after the wait");
+});

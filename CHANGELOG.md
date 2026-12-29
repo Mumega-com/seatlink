@@ -57,6 +57,11 @@ What can behave differently on a computer that works today:
   A computer that is approved already does not wait while the background service runs.
 - **An approved computer keeps going when mupot cannot be asked about new bots.** `connect` and the
   plugin save what may already be woken and say that they could not ask.
+- **`connect` ends in plain words:** one line per bot (`ready`, or what is missing and who does it) and
+  what to do now. How a bot was matched and reached is in `--verbose` and in `seatlink.log`. Task
+  handback is mentioned only when it is on. Ctrl-C while waiting says that nothing was saved and until
+  when the link is good. `doctor` calls a stream that is pending in the first half minute "just
+  started", not a fault.
 - **The request names each bot's Orca id** as well as its name. An older mupot that does not take the id
   is asked with names only.
 

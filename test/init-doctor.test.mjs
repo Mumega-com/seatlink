@@ -477,3 +477,21 @@ test("the config is never copied or overwritten through a symlink", async () => 
   writeConfigFile(f, { fleets: [] });
   assert.equal(fs.statSync(`${f}.bak`).mode & 0o777, 0o600);
 });
+
+test("doctor: a pending stream in the first half minute is a start, not a fault; later it is one", async () => {
+  const fetchImpl = async (url) => new Response(JSON.stringify(url.endsWith("/ticket") ? { ticket: "t", agents: [A, B], refused: [] } : []), { status: 200, headers: { "content-type": "application/json" } });
+  for (const [ageMs, early] of [[5_000, true], [31_000, false]]) {
+    const { home, state } = guest();
+    fs.writeFileSync(path.join(state, "service-status.json"), JSON.stringify({ at: new Date().toISOString(), started_at: new Date(Date.now() - ageMs).toISOString(), seats: [{ seat: "helper", transport: "pending" }, { seat: "scout", transport: "pending" }] }));
+    const io = makeTestIo();
+    const code = await main(["doctor", "--offline"], { io, ...deps(home, { stateDir: state, run: svcRun(), fetchImpl, hostName: "guestbox" }) });
+    if (early) {
+      assert.equal(code, 0, io.text());
+      assert.equal(io.text().match(/just started, the connection is being made; look again in half a minute/g)?.length, 2);
+      assert.doesNotMatch(io.text(), /needs? attention/);
+    } else {
+      assert.equal(code, 1, io.text());
+      assert.match(io.text(), /✗ Stream not open \(pending\)/);
+    }
+  }
+});

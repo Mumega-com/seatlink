@@ -213,7 +213,7 @@ test("main.mjs connect: already approved computer reports honest handback status
   assert.equal(r1.status, "approved");
   assert.equal(r1.handback, "off");
   assert.match(a1.notes.at(-1).body, /Task handback: off \(wake-only pairing\)/);
-  assert.match(a1.notes.at(-1).body, /\/settings\/host-handback\/<company>/);
+  assert.doesNotMatch(a1.notes.at(-1).body, /<company>/);
   assert.match(a1.notes.at(-1).body, /flight_control = 1/);
   await main.deactivate();
 

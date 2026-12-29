@@ -28,10 +28,10 @@ curl -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/insta
 
 No page opened (a server, or an SSH session)? Open the link from your terminal in any browser.
 
-**How you know it works.** The terminal shows `Background service running` and
-`✓ <your bot>: approved`. On the page you approved, press **Test wake**: your bot starts a turn in
-Orca. Lines that say `Task handback: off` are normal. Orca has to stay open: while it is closed,
-mail waits, and your bot is woken when Orca is back.
+**How you know it works.** The terminal shows `✓ <your bot>: ready, mail wakes it from now on`, and
+its last line says `Done`. The page you approved shows whether your bot wakes; on an older mupot it
+has a **Test wake** button to press. Orca has to stay open: while it is closed, mail waits, and your
+bot is woken when Orca is back.
 
 It says `Not approved:` and a bot's name? Sign that bot in to mupot under the same name, then run
 `seatlink connect` again.
