@@ -93,3 +93,17 @@ test("an install.sh that does not carry the version and the sum of the package i
   assert.equal(checkInstall(sh, { version: "1.2.4", sha256: sum }).length, 1);
   assert.equal(checkInstall(sh, { version: "1.2.3", sha256: "b".repeat(64) }).length, 1);
 });
+
+test("a section with nothing in it gives no notes: it is refused", () => {
+  const r = copy({ changelog: "## [9.9.9] — 2026-01-01\n\n## [9.9.8] — 2025-01-01" }).check();
+  assert.equal(r.status, 1);
+  assert.match(r.stderr, /CHANGELOG\.md's 9\.9\.9 entry has no notes/);
+});
+
+test("the notes of the release command are written to a file that holds the section", () => {
+  const c = copy();
+  const r = c.check();
+  assert.equal(r.status, 0, r.stderr);
+  assert.match(r.stdout, /--notes-file dist\/notes\.md/);
+  assert.equal(fs.readFileSync(path.join(c.dist, "notes.md"), "utf8"), "Words.\n");
+});

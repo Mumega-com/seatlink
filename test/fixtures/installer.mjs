@@ -67,7 +67,11 @@ case "$1 $2" in
     tar -xzf "$file" -C "$prefix/lib/node_modules" || exit 1
     [ -z "$FAKE_NPM_FAILS" ] || exit 1
     mv "$prefix/lib/node_modules/package" "$prefix/lib/node_modules/mupot-seatlink"
-    ln -sfn ../lib/node_modules/mupot-seatlink/cli/seatlink.mjs "$prefix/bin/seatlink" ;;
+    case "$FAKE_NPM_BIN" in
+      none) ;;
+      nowhere) rm -rf "$prefix/lib/node_modules/mupot-seatlink" ;;
+      *) ln -sfn ../lib/node_modules/mupot-seatlink/cli/seatlink.mjs "$prefix/bin/seatlink" ;;
+    esac ;;
 esac
 `;
 export const FAKE_SYSTEMCTL = `#!/bin/sh
@@ -94,6 +98,8 @@ export function computer({ node = process.execPath } = {}) {
   if (node) fs.symlinkSync(node, path.join(c.tools, "node"));
   const fake = (name, text) => fs.writeFileSync(path.join(c.tools, name), text, { mode: 0o755 });
   fake("npm", FAKE_NPM);
+  // A computer with Orca has an `orca` command; no test asks it anything.
+  fake("orca", "#!/bin/sh\nexit 1\n");
   fake("systemctl", FAKE_SYSTEMCTL);
   fake("pgrep", "#!/bin/sh\nexit 1\n");
   fake("loginctl", "#!/bin/sh\necho yes\n");
@@ -139,10 +145,11 @@ export const readOnly = (c) => {
 // The test run removes its temporary folder afterwards, which needs the folders writable again.
 test.after(() => locked.forEach((d) => fs.chmodSync(d, 0o700)));
 
-export function ownService(c) {
+export function ownService(c, at = c.prefix) {
   const unit = path.join(c.home, ".config/systemd/user", UNIT_NAME);
   fs.mkdirSync(path.dirname(unit), { recursive: true });
-  fs.writeFileSync(unit, `# ${OWNER_MARKER}\n[Service]\nExecStart=node run-headless.mjs\n`);
+  const program = path.join(at, "lib/node_modules/mupot-seatlink/run-headless.mjs").replace(/%/g, "%%");
+  fs.writeFileSync(unit, `# ${OWNER_MARKER}\n[Service]\nExecStart="node" "${program}"\n`);
   const cfg = path.join(c.home, ".config/orca-seatlink/fleets.json");
   fs.mkdirSync(path.dirname(cfg), { recursive: true });
   fs.writeFileSync(cfg, JSON.stringify({ config_version: 1, serve: "headless", serve_lock: true, fleets: [] }));
