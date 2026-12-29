@@ -641,8 +641,8 @@ test("plugin mode: a seat label that differs from its Orca bot sends the bot's n
   await svc.stop();
   assert.deepEqual(doorCalls(srv).map(names), [["Juniper"]]);
   const main_ = fs.readFileSync(new URL("../main.mjs", import.meta.url), "utf8");
-  assert.equal(main_.match(/createSeatlink\(\{[^}]*listBots: orcaBots/g)?.length, 2, "both the lock-free and the locked activation");
-  assert.match(main_, /const orcaBots = \(\) => listBots\(\{ run: runCommand, orcaCli: resolveOrcaCli\(\) \}\)/);
+  assert.equal(main_.match(/createSeatlink\(\{[^}]*listBots: own\.listBots/g)?.length, 2, "both the lock-free and the locked activation");
+  assert.match(main_, /listBots: \(\) => listBots\(\{ run: gate\.run, orcaCli: "orca" \}\)/);
 });
 
 test("a stalled door returns transport within the cap, and the fetch is aborted; an oversized body is malformed", async () => {

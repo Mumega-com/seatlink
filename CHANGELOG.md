@@ -50,6 +50,9 @@ What can behave differently on a computer that works today:
   in the folders your service file names, then on your PATH. An unknown one is asked only for help, so
   the screen reader does not start. If none does, they say which program they
   found, and the service file stays as it is.
+  The background service and the Orca plugin ask too, before they start anything with the `orca` on
+  their PATH. If it is not Orca they start nothing with it, say so in the log and in `seatlink doctor`,
+  and ask again every few minutes. Mail waits until then, as when Orca is closed.
 - **Of the `%` words in a Linux service file** Seatlink reads `%h` (your home folder) and `%%`. With
   another one in PATH or in the config place it leaves the file as it is, says so and exits 1.
 - **A bot you only watched may be woken after the update**, because a fleet that only watches no longer

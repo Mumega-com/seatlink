@@ -46,7 +46,7 @@ function runHeadless({ config = {}, reporter }) {
       return s;
     },
     herdrServedUuids: () => null,
-    resolveOrcaCli: () => 'orca', makeOrca: () => ({}), makeRegistry: () => ({ lookup: () => null }),
+    makeOrcaGate: () => ({ orca: async () => null, problem: () => null }), resolveOrcaCli: () => 'orca', makeOrca: () => ({}), makeRegistry: () => ({ lookup: () => null }),
     probeSeats() {}, makeStatusReporter: () => ({}), clampStatusInterval: () => 0,
     makeOrcaMailBridge: () => ({ pass: async () => {} }), makeOperatorNotifier: () => async () => ({ ok: true }),
     makeSpool: () => { throw new Error('unexpected spool'); },
@@ -121,7 +121,7 @@ test('headless: no flight timer when flight reporting is off', () => {
     resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({ alert() {}, clear() {} }), // 0.2.0 config keys (lib/local-paths.mjs)
     os, path, createApprovalCache: () => ({ ask: async () => null }), // 0.2.5
     createSeatlink: (opts) => createSeatlink({ ...opts, herdrRunning: () => false, alerter: () => {} }),
-    herdrServedUuids: () => null, resolveOrcaCli: () => 'orca', makeOrca: () => ({}), makeRegistry: () => ({ lookup: () => null }),
+    herdrServedUuids: () => null, makeOrcaGate: () => ({ orca: async () => null, problem: () => null }), resolveOrcaCli: () => 'orca', makeOrca: () => ({}), makeRegistry: () => ({ lookup: () => null }),
     probeSeats() {}, makeStatusReporter: () => ({}), clampStatusInterval: () => 0,
     makeOrcaMailBridge: () => ({ pass: async () => {} }), makeOperatorNotifier: () => async () => ({ ok: true }),
     makeSpool: () => { throw new Error('unexpected spool'); }, clampFlightTick,

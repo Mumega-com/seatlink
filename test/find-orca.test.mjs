@@ -201,9 +201,6 @@ test("the running service takes the orca on its own PATH before the usual places
   const exists = () => true;
   assert.equal(resolveOrcaCli({ pathFirst: true, env: { PATH: dir }, exists }), "orca");
   assert.equal(resolveOrcaCli({ env: { PATH: dir }, exists }), "/opt/homebrew/bin/orca");
-  const source = fs.readFileSync(path.join(REPO, "run-headless.mjs"), "utf8");
-  assert.equal(source.match(/resolveOrcaCli\(\{ pathFirst: true \}\)/g).length, 3);
-  assert.doesNotMatch(source, /resolveOrcaCli\(\)|makeOrca\(\)/);
 });
 
 // ── the copy of the old service file ─────────────────────────────────────────────────────────

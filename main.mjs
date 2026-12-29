@@ -28,6 +28,7 @@ import { approveHereLine, checkPluginModeBlockers, handbackGuidance, openVerifie
 import { serviceStatus } from "./lib/setup/service-install.mjs";
 import { runCommand } from "./lib/setup/version.mjs";
 import { makeOrca, resolveOrcaCli } from "./lib/orca.mjs";
+import { makeOrcaGate } from "./lib/orca-gate.mjs";
 import { SIBLING_CONFIG, writeConfigFile } from "./lib/config-file.mjs";
 import { handbackEnabled } from "./lib/host-identity.mjs";
 import { MANAGED_BY, adoptRenamed, keptAsItWas, leftOutStopped, stoppedSeats } from "./lib/grant-seats.mjs";
@@ -35,8 +36,13 @@ import { hasManagedFleet } from "./lib/grant-watch.mjs";
 import { LOG_FILE, STATE_DIR, appendLine, loadConfig, thisHost } from "./lib/state.mjs";
 import { inspectServeLock, makeServeLock, guardServe, serveMode, serveLockEnabled } from "./lib/serve-lock.mjs";
 
-// The Orca bots on this computer, for the approval request (the real names, never seat labels).
-const orcaBots = () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() });
+// Nothing is started with an `orca` that has not answered like Orca (lib/orca-gate.mjs). The bot
+// list is for the approval request (the real names, never seat labels).
+function orcaOf(act, log) {
+  const gate = makeOrcaGate({ cli: resolveOrcaCli(), log });
+  act.gate = gate;
+  return { orca: makeOrca({ exec: gate.exec }), listBots: () => listBots({ run: gate.run, orcaCli: "orca" }) };
+}
 
 // The current activation in this JS realm, shared across re-imports of this module.
 const REALM = (globalThis[Symbol.for("mupot-seatlink.activation")] ??= { current: null, tail: null });
@@ -89,7 +95,8 @@ function start(act, config, log, overrides = null) {
   if (!serveLockEnabled(config)) {
     // Default (no "serve_lock": true): serve exactly as 0.1.12, with no lock file and no mutex.
     try {
-      act.service = createSeatlink({ config, orca: overrides?.orca ?? makeOrca(), log, listBots: orcaBots, ...extraOpts });
+      const own = orcaOf(act, log);
+      act.service = createSeatlink({ config, log, listBots: own.listBots, ...extraOpts, orca: overrides?.orca ?? own.orca });
     } catch (e) {
       act.idleReason = `start failed (${e.message})`;
       log(`start failed: ${e.message}`);
@@ -110,7 +117,8 @@ function start(act, config, log, overrides = null) {
     log,
     onServe: () => {
       try {
-        act.service = createSeatlink({ config, orca: overrides?.orca ?? makeOrca(), log, listBots: orcaBots, fence: () => lock.verify(), ...extraOpts });
+        const own = orcaOf(act, log);
+        act.service = createSeatlink({ config, log, listBots: own.listBots, fence: () => lock.verify(), ...extraOpts, orca: overrides?.orca ?? own.orca });
       } catch (e) {
         // Never sit on the lock without serving.
         act.idleReason = `start failed (${e.message})`;
@@ -175,7 +183,8 @@ export default async function activate(ctx, overrides = null) {
       return [];
     }
     const rows = act.service.status();
-    const body = rows.map((r) => `${r.seat}: ${r.mode} auth=${r.auth_mode} ${r.via}=${r.transport} weld=${r.weld} agent=${r.agent} pending=${r.pending}${r.unread === null ? "" : ` unread=${r.unread}`}`).join("\n");
+    const wrong = act.gate?.problem();
+    const body = (wrong ? `${wrong}\n` : "") + rows.map((r) => `${r.seat}: ${r.mode} auth=${r.auth_mode} ${r.via}=${r.transport} weld=${r.weld} agent=${r.agent} pending=${r.pending}${r.unread === null ? "" : ` unread=${r.unread}`}`).join("\n");
     await ctx.host.call("notifications.show", { title: "Mupot Seatlink", body: body.slice(0, 1000) || "no seats" }).catch(() => {});
     return rows;
   });
