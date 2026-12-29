@@ -489,3 +489,13 @@ test("install and restart change nothing unless the manager positively confirms 
   assert.equal((await restartService({ platform: "linux", home, uid: 1000, run: ours })).ok, true);
   assert.ok(ours.calls.includes(`systemctl --user restart ${UNIT_NAME}`));
 });
+
+test("an orca found only through PATH is on the service's PATH too", { skip: process.platform === "win32" }, async () => {
+  const home = linuxHome();
+  const bin = path.join(home, "orca bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "orca"), "#!/bin/sh\n", { mode: 0o755 });
+  const r = await installService({ platform: "linux", home, uid: 1000, ...PATHS, orcaCli: "orca", env: { PATH: `relative:${bin}:/usr/bin` }, config: { serve: "headless", fleets: [] }, run: fakeRun(ABSENT_LINUX) });
+  assert.equal(r.ok, true, r.what);
+  assert.match(fs.readFileSync(r.file, "utf8"), new RegExp(`Environment="PATH=${bin}:`));
+});
