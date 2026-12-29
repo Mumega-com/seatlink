@@ -756,3 +756,16 @@ test("main.mjs connect: with the service installed but not running, no pickup is
   assert.doesNotMatch(notes.at(-1).body, /do not have to run this again/);
   await main.deactivate();
 });
+
+test("main.mjs connect: an approved computer saves what it may wake when the request for new bots fails", async () => {
+  if (fs.existsSync(configFile)) fs.unlinkSync(configFile);
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [hostKeyX()]: HOST_ID }, allowAddBots: true });
+  srv.whoami.grant(HOST_ID, ALPHA_GRANT);
+  const fetchImpl = async (url, init) => (String(url).endsWith("/approval-request") ? jsonResp(503, { error: "x" }) : ticketing(srv)(url, init));
+  const { commands, notes } = await activateWith({ run: fakeBotRun(AB), fetchImpl });
+  const res = await commands.connect({ url: API, tenant: TENANT });
+  assert.equal(res.saved, true, notes.at(-1).body);
+  assert.deepEqual(res.seats, ["Alpha"]);
+  assert.match(notes.at(-1).body, /Could not ask mupot to approve: Beta/);
+  await main.deactivate();
+});

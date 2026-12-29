@@ -5,3 +5,4 @@ fleets.json.*
 # Build and install leftovers
 node_modules/
 *.tgz
+dist/

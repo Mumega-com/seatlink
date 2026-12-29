@@ -123,20 +123,27 @@ whose root is this folder. After the release PR is merged to its `main`:
 
 ```sh
 git switch main && git pull
-# set the date on the top CHANGELOG entry (## [X.Y.Z] — YYYY-MM-DD), commit, push
+# set the version in package.json and orca-plugin.json, date its CHANGELOG entry, commit, push
 npm test
-npm run release:check      # refuses on any mismatch, then prints the exact commands below
+npm run release:check      # refuses on any mismatch, makes dist/, then prints the commands below
 git tag -a vX.Y.Z -m "seatlink X.Y.Z" && git push origin vX.Y.Z
-npm pack && shasum -a 256 mupot-seatlink-X.Y.Z.tgz > mupot-seatlink-X.Y.Z.tgz.sha256
-gh release create vX.Y.Z mupot-seatlink-X.Y.Z.tgz mupot-seatlink-X.Y.Z.tgz.sha256 --title "seatlink X.Y.Z" --notes-file <notes>
+gh release create vX.Y.Z dist/mupot-seatlink-X.Y.Z.tgz dist/mupot-seatlink-X.Y.Z.tgz.sha256 dist/install.sh ...
 ```
 
-The release must carry `mupot-seatlink-X.Y.Z.tgz` (the `npm pack` output) and its `.sha256`.
-Users install that file. `seatlink update` finds the newest published release through the GitHub
-releases list and installs the file only if its sha256 equals the digest GitHub publishes for the
-asset; a release without one is not installed. That ties the install to the bytes attached to the
-release. It is not a signature or a proof of which commit built them: a release is only as
-trustworthy as the maintainers who attach it. Draft and prerelease releases are ignored. The package is `private` in `package.json`, so it can never be published to the npm
+`release:check` fails when the version has a git tag already (fetch the tags first) or has no
+CHANGELOG section. Between releases, `npm run release:check -- --unreleased` checks everything else
+and prints no command to publish.
+
+The release must carry all three files of `dist/`: the package, its `.sha256` and `install.sh`.
+`install.sh` is made from `scripts/install.template.sh` with that version and that SHA-256, so attach
+the files of one run only: a package packed again may not match. The one-line install downloads
+`install.sh` from the newest release.
+`seatlink update` finds the newest published release through the GitHub releases list and installs the
+package only if its sha256 equals the digest GitHub publishes for the asset; a release without one is
+not installed. That ties the install to the bytes attached to the release. It is not a signature or a
+proof of which commit built them: a release is only as trustworthy as the maintainers who attach it.
+The same holds for `install.sh`. Draft and prerelease releases are ignored. The package is `private`
+in `package.json`, so it can never be published to the npm
 registry by mistake.
 
 ## Questions

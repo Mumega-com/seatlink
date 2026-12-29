@@ -802,3 +802,41 @@ test("P1-2: the loop does not ask the door for a stopped config bot right after 
   assert.deepEqual(asked, []);
   await fx.svc.stop();
 });
+
+const watching = (seats) => ({ name: "watch", host: "h", host_agent_id: HOST_ID, host_key_file: KEY_FILE, mode: "observe", auth_mode: "oauth-harness", transport: "channel", seats });
+for (const [what, other] of Object.entries({
+  "its bot": seatOf(A2, BOTS[0]),
+  "its agent": seatOf(A1, BOTS[1]),
+  "its seat name": { ...seatOf(A2, BOTS[2]), seat: "juniper" },
+})) {
+  test(`a new grant is woken although a watch-only fleet holds ${what}`, async () => {
+    const fx = fixture({ seats: [], grants: { [A1]: HOST_ID, [A2]: HOST_ID }, otherFleet: watching([other]) });
+    await fx.svc.start();
+    await settle();
+    const r = await fx.reload(fx.approved([grant(A1, "Juniper", "bot-juniper")]));
+    await settle();
+    assert.equal(r.added.length, 1, fx.logs.join("\n"));
+    const seat = fx.svc.servedAgents().get(A1);
+    assert.equal(seat.fleet, fx.fleet.name);
+    assert.equal(seat.spec.bot_id, "bot-juniper");
+    assert.equal(fx.pot.check(), 0, "one consumer for each agent");
+    await fx.svc.stop();
+  });
+}
+
+test("the bot a watch-only seat holds is still asked for while it has no seat that wakes", async () => {
+  const fileConfig = { fleets: [{ name: "f", managed_by: "seatlink init", host: "h", mode: "live", seats: [] }, watching([seatOf(A2, BOTS[0])])] };
+  const served = new Map([[A2, { fleet: "watch", spec: seatOf(A2, BOTS[0]) }]]);
+  const got = unwokenBots({ fileConfig, host: "h", bots: listed(), served, granted: [], stopped: [] });
+  assert.deepEqual(got.map((b) => b.id), BOTS.map((b) => b.id));
+});
+
+test("a bot that is on in the managed fleet stays although another seat there for it is switched off", async () => {
+  const fx = fixture({ seats: [seatOf(A1, BOTS[0]), { ...seatOf(A2, BOTS[0]), seat: "juniper-old", enabled: false }], grants: { [A1]: HOST_ID } });
+  await fx.svc.start();
+  await settle();
+  const r = await fx.reload(fx.approved([grant(A1, "Juniper", "bot-juniper")]));
+  assert.deepEqual(r.removed, [], fx.logs.join("\n"));
+  assert.deepEqual([...fx.svc.seats.keys()], ["juniper"]);
+  await fx.svc.stop();
+});

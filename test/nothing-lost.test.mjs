@@ -8,6 +8,7 @@ import { main as cliMain } from "../lib/setup/cli.mjs";
 import { makeTestIo } from "../lib/setup/io.mjs";
 import { watchGrantReload } from "../lib/grant-reload.mjs";
 import { resolveGrantedSeats } from "../lib/grant-watch.mjs";
+import { recheckConfigBeforeSave } from "../lib/setup/connect.mjs";
 import { createApprovalCache } from "../lib/approval-link.mjs";
 import { loadHostKey } from "../lib/channel.mjs";
 
@@ -15,10 +16,10 @@ const v1 = { v1Only: true };
 const served = (w) => w.woken().sort();
 const stopOf = (n) => ({ agent_id: aid(n), stopped_at: "2026-01-01T00:00:00Z", orca_bot_id: null });
 
-async function init(w, answers = []) {
+async function init(w, answers = [], args = []) {
   const io = makeTestIo([...answers, "", "", "", "", "", "", ""]);
   io.interactive = true;
-  const code = await cliMain(["init"], { io, home: w.home, env: { HOME: w.home }, siblingConfig: "/nonexistent/x", platform: "linux", uid: process.getuid(), hostName: "example-host", orcaCli: "/usr/bin/orca", node: "/usr/bin/node", nodeVersion: "v22.14.0", pluginDir: path.join(import.meta.dirname, ".."), stateDir: path.join(w.home, "state"), run: fakeRun(w), fetchImpl: w.fetchImpl });
+  const code = await cliMain(["init", ...args], { io, home: w.home, env: { HOME: w.home }, siblingConfig: "/nonexistent/x", platform: "linux", uid: process.getuid(), hostName: "example-host", orcaCli: "/usr/bin/orca", node: "/usr/bin/node", nodeVersion: "v22.14.0", pluginDir: path.join(import.meta.dirname, ".."), stateDir: path.join(w.home, "state"), run: fakeRun(w), fetchImpl: w.fetchImpl });
   return { code, text: io.text() };
 }
 
@@ -167,6 +168,7 @@ test("G2: a hand-made fleet that only watches takes nothing from the managed fle
     for (const how of ["connect", "init"]) {
       const w = world({ bots: [bot("Alpha"), bot("Other")], granted: [grant("Alpha", 1)], server: v1, fleets: (w) => [watchOnly([other]), w.managed([seat("Alpha", 1)])] });
       const r = how === "init" ? await init(w) : await w.connect();
+      assert.equal(r.code, 0, `${how}\n${r.text}`);
       assert.deepEqual(w.config().fleets.find((f) => f.name === "f").seats.map((x) => x.bot_name), ["Alpha"], `${how}\n${r.text}`);
       assert.doesNotMatch(r.text, /already woken by your fleet/, r.text);
     }
@@ -408,4 +410,95 @@ test("F1: init names a seat it keeps without a clear match", async () => {
 test("an agent whose only fitting bot already has a kept seat is not reported as unclear", async () => {
   const w = world({ bots: [bot("Alpha")], granted: [grant("Alpha", 1), grant("Alpha", 2, { slug: "alpha-2" })], server: v1, fleets: (w) => [w.managed([seat("Alpha", 1)])] });
   for (const r of [await w.connect(), await init(w)]) assert.doesNotMatch(r.text, /More than one Orca bot|no Orca bot here|not woken/, r.text);
+});
+
+test("init and doctor do not name a switched-off bot in a new computer's request", async () => {
+  for (const command of ["init", "doctor"]) {
+    const w = world({ bots: [bot("Alpha"), bot("Off")], enrolled: false, server: v1, fleets: (w) => [w.managed([seat("Off", 8, { enabled: false })])] });
+    if (command === "init") await init(w);
+    else await cliMain(["doctor"], { io: makeTestIo(), home: w.home, env: { HOME: w.home }, siblingConfig: "/nonexistent/x", platform: "linux", uid: process.getuid(), hostName: "example-host", orcaCli: "/usr/bin/orca", node: "/usr/bin/node", nodeVersion: "v22.14.0", pluginDir: path.join(import.meta.dirname, ".."), stateDir: path.join(w.home, "state"), run: fakeRun(w), fetchImpl: w.fetchImpl });
+    assert.ok(w.asked.length, command);
+    for (const a of w.asked) assert.deepEqual(a.bots, ["Alpha"], command);
+  }
+});
+
+test("an approved computer still fails when the code of the request is not its own", async () => {
+  const w = world({ bots: [bot("Alpha"), bot("Beta")], granted: [grant("Alpha", 1)], server: { mismatchCode: "ZZZZ-ZZZZ" }, fleets: (w) => [w.managed([seat("Alpha", 1)])] });
+  const before = JSON.stringify(w.config());
+  const r = await w.connect();
+  assert.equal(r.code, 1, r.text);
+  assert.equal(JSON.stringify(w.config()), before);
+});
+
+// A fleet made by hand that only watches holds neither a bot nor an agent: a new seat is given for
+// what it names, by every command, and the command ends well.
+const newBeside = { "the same bot": seat("Alpha", 6, { seat: "w" }), "the same agent": seat("Other", 1, { seat: "w" }) };
+for (const [what, other] of Object.entries(newBeside)) {
+  for (const how of ["connect", "--plugin", "init"]) {
+    test(`a new seat beside a watch-only fleet that names ${what}: ${how}`, async () => {
+      const w = world({ bots: [bot("Alpha"), bot("Other")], granted: [grant("Alpha", 1)], server: v1,
+        fleets: (w) => [watchOnly([other]), w.managed([])], extra: how === "--plugin" ? { serve: undefined } : {} });
+      const r = how === "init" ? await init(w) : await w.connect({ args: how === "connect" ? [] : [how] });
+      assert.equal(r.code, 0, r.text);
+      assert.deepEqual(w.config().fleets.find((f) => f.name === "f").seats.map((s) => `${s.bot_name}<-${s.mupot_agent_id.slice(-2)}`), ["Alpha<-01"], r.text);
+      assert.doesNotMatch(r.text, /already woken by|already used by/, r.text);
+    });
+  }
+  test(`a new seat beside a watch-only fleet that names ${what}: the start of the service`, async () => {
+    const w = world({ bots: [bot("Alpha"), bot("Other")], granted: [grant("Alpha", 1)], server: v1, fleets: (w) => [watchOnly([other]), w.managed([])] });
+    const res = await resolveGrantedSeats({ config: w.config(), host: "example-host", fetchImpl: w.fetchImpl, listBots: async () => ({ ok: true, bots: w.bots }) });
+    assert.deepEqual(res.config.fleets[1].seats.map((s) => s.bot_name), ["Alpha"]);
+  });
+}
+
+test("init leaves a live fleet of another computer out of its last check", async () => {
+  const far = { name: "far", host: "other-host", mode: "live", seats: [seat("Alpha", 1, { seat: "far" })] };
+  const w = world({ bots: [bot("Alpha")], granted: [grant("Alpha", 1)], server: v1, fleets: (w) => [far, w.managed([])] });
+  const r = await init(w);
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(served(w), ["Alpha<-01"], r.text);
+});
+
+test("the address and workspace are not changed under a managed fleet of another computer", async () => {
+  const far = (w) => w.managed([seat("Laptop", 5)], { name: "laptop", host: "other-host", host_key_file: "/x/other.jwk", host_agent_id: "22222222-2222-4333-8444-555555555555" });
+  for (const mine of [true, false]) {
+    for (const [key, value] of [["mupot_tenant", "old-tenant"], ["mupot_api_url", "https://old.example"]]) {
+      for (const how of ["connect", "--plugin", "init"]) {
+        const w = world({ bots: [bot("Alpha")], granted: [grant("Alpha", 1)], server: v1, fleets: (w) => [...(mine ? [w.managed([])] : []), far(w)],
+          extra: { [key]: value, ...(how === "--plugin" ? { serve: undefined } : {}) } });
+        const before = w.config();
+        const r = how === "init" ? await init(w, [], ["--api", API, "--tenant", TENANT]) : await w.connect({ args: how === "connect" ? [] : [how] });
+        const why = `${mine} ${key} ${how}\n${r.text}`;
+        assert.equal(r.code, 1, why);
+        assert.match(r.text, /one (config )?file (serves|has) one mupot/, why);
+        assert.deepEqual(w.config(), before, why);
+      }
+    }
+  }
+});
+
+test("a fleet of another computer added while connect waits stops the change of workspace", () => {
+  const w = world({ bots: [bot("Alpha")], fleets: (w) => [w.managed([])], extra: { mupot_tenant: "old-tenant" } });
+  const initialConfig = w.config();
+  w.writeConfig({ ...initialConfig, fleets: [...initialConfig.fleets, w.managed([], { name: "laptop", host: "other-host" })] });
+  const deps = { env: { HOME: w.home }, home: w.home, siblingConfig: "/nonexistent/x" };
+  const r = recheckConfigBeforeSave({ deps, initialConfig, api: API, tenant: TENANT, host: "example-host" });
+  assert.equal(r.code, "multi_pot_conflict", JSON.stringify(r));
+});
+
+test("a bot a live fleet of the person wakes is not called not woken", async () => {
+  const hand = (n) => ({ name: "hand", host: "example-host", mode: "live", transport: "channel", auth_mode: "oauth-harness", seats: [seat("Alpha", n, { seat: "h" })] });
+  for (const how of ["connect", "init"]) {
+    for (const [mine, stopped] of [[[seat("Alpha", 1, { enabled: false })], []], [[seat("Alpha", 1)], [stopOf(1)]]]) {
+      const w = world({ bots: [bot("Alpha")], granted: [], stopped, server: v1, fleets: (w) => [hand(7), w.managed(mine)] });
+      const r = how === "init" ? await init(w) : await w.connect();
+      assert.doesNotMatch(r.text, /so not woken: Alpha|Not woken: Alpha/, `${how}\n${r.text}`);
+    }
+  }
+});
+
+test("the service asks for a bot that only a watch-only fleet names", async () => {
+  const w = world({ bots: [bot("Alpha"), bot("Other")], granted: [], fleets: (w) => [watchOnly([seat("Alpha", 6, { seat: "w" })]), w.managed([])] });
+  await w.service({ hours: 1 });
+  assert.deepEqual(w.asked[0]?.bots, ["Alpha", "Other"], JSON.stringify(w.asked));
 });

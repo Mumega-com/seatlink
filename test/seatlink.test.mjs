@@ -820,3 +820,39 @@ test("a terminal seat's wake for untargeted mail carries the Home line", async (
   assert.equal(sends.length, 1);
   assert.match(sends[0][2], /2 new message\(s\).*2 of them are untargeted \(no seat\).*home_claim \{ chat \}/);
 });
+
+test("service: of two seats with one name the one that wakes stays, in either order, and the other is named", () => {
+  const watching = { name: "watch", host: "h", mode: "observe", seats: [{ ...spec, mupot_agent_id: "11111111-0000-4000-8000-000000000009" }] };
+  const waking = { name: "hand", host: "h", mode: "live", seats: [spec] };
+  for (const fleets of [[watching, waking], [waking, watching]]) {
+    const logs = [];
+    const svc = createSeatlink({ config: { fleets }, orca: fakeOrca(), log: (l) => logs.push(l), host: "h", registry: {}, herdrRunning: () => false });
+    assert.equal(svc.seats.get("seat-claude").fleet, "hand");
+    assert.equal(svc.seats.get("seat-claude").live, true);
+    assert.equal(svc.servedAgents().size, 1, "the seat left out serves nothing");
+    assert.ok(logs.some((l) => /seat-claude.*fleet watch.*left out/.test(l)), logs.join("\n"));
+  }
+});
+
+test("service: two seats with one name that both wake: the later one stands, as before, and the other is named", () => {
+  const logs = [];
+  const fleets = [
+    { name: "one", host: "h", mode: "live", seats: [spec] },
+    { name: "two", host: "h", mode: "live", seats: [{ ...spec, mupot_agent_id: "11111111-0000-4000-8000-000000000009" }] },
+  ];
+  const svc = createSeatlink({ config: { fleets }, orca: fakeOrca(), log: (l) => logs.push(l), host: "h", registry: {}, herdrRunning: () => false });
+  assert.equal(svc.seats.get("seat-claude").fleet, "two");
+  assert.equal(svc.servedAgents().size, 1);
+  assert.ok(logs.some((l) => /seat-claude.*fleet one.*left out/.test(l)), logs.join("\n"));
+});
+
+test("service: a managed fleet that only watches comes after a live fleet, and before one that only watches by hand", () => {
+  const managed = (mode) => ({ name: "f", managed_by: "seatlink init", host: "h", mode, seats: [spec] });
+  const hand = (mode) => ({ name: "hand", host: "h", mode, seats: [{ ...spec, seat: "by-hand" }] });
+  for (const [other, winner] of [["live", "hand"], ["observe", "f"]]) {
+    for (const fleets of [[managed("observe"), hand(other)], [hand(other), managed("observe")]]) {
+      const svc = createSeatlink({ config: { fleets }, orca: fakeOrca(), log: () => {}, host: "h", registry: {}, herdrRunning: () => false });
+      assert.deepEqual([...svc.seats.values()].map((s) => s.fleet), [winner], other);
+    }
+  }
+});

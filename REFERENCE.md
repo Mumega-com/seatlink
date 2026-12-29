@@ -141,9 +141,11 @@ Orca/channel receipts prove the external wake path separately.
 `"managed_by": "seatlink init"`. Running them again keeps a seat that is on while mupot still grants
 its agent and its bot is still in Orca, also when the match is no longer clear. A switched-off seat
 in a hand-made fleet says only that that fleet does not wake the bot; a seat switched off in the
-managed fleet means the bot is not woken, unless another seat there is on for it. Only a hand-made
-fleet with `mode: "live"` takes a bot or an agent from the managed fleet, and the service serves an
-agent from such a fleet, or from the managed one, before a fleet that only watches. Fleets of other hosts
+managed fleet means the bot is not woken, unless another seat there is on for it. A hand-made fleet
+holds a bot or an agent only with `mode: "live"`; one that only watches holds neither. The service
+keeps one seat per agent and per seat name: from a live fleet first, then from the managed fleet, then
+from a hand-made one that only watches, and names the seat it left out. The address and workspace are
+not changed while the file holds a hand-made fleet or one of another host. Fleets of other hosts
 are not touched, and keys set by hand on the managed fleet stay. A fleet with this computer's
 `host_agent_id` under another host name is taken as this computer's when no managed fleet has its
 host name. `stopped_seats` (`[{agent_id, bot_id, bot_name}]`) on the fleet holds the seats whose
