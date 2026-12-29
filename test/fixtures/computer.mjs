@@ -24,6 +24,7 @@ export function fakeRun(w) {
   const ok = (stdout = "") => ({ ok: true, code: 0, stdout, stderr: "" });
   const run = async (cmd, args) => {
     calls.push([cmd, ...args].join(" "));
+    if (args.at(-1) === "--help") return ok("Usage: orca bot list [--json]");
     if (args[0] === "bot") return ok(JSON.stringify({ ok: true, result: { bots: w.bots } }));
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
     if (cmd === "systemctl") {

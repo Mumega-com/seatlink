@@ -39,6 +39,7 @@ function fakeRun({ bots = DEFAULT_BOTS, orcaOk = true, orcaCode = 0, serviceRunn
   const run = async (cmd, args) => {
     const line = [cmd, ...args].join(" ");
     calls.push(line);
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") {
       if (!orcaOk) return { ok: false, code: orcaCode, stdout: "", stderr: "orca closed" };
       return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots } }), stderr: "" };

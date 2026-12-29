@@ -11,7 +11,8 @@ quietly in the background on your computer, so a bot does not have to keep check
 - a **Mac or Linux** computer;
 - **Node 22 or later, with npm** (`node --version` shows it; npm comes with Node, and Seatlink needs it);
 - **Orca**, open, with a bot (`orca bot list` shows it; on some computers that works only in a
-  terminal inside Orca, so paste the line there);
+  terminal inside Orca, so paste the line there). If your computer has another program named
+  `orca`, such as the GNOME screen reader, use a terminal inside Orca;
 - that bot **signed in to mupot**, as an agent with **the same name** as the bot.
 
 **Paste this line into a terminal:**

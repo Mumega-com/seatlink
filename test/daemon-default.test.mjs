@@ -25,6 +25,7 @@ function fakeRun(table = {}) {
   const run = async (cmd, args) => {
     const line = [cmd, ...args].join(" ");
     calls.push(line);
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: BOTS } }), stderr: "" };
     for (const [k, v] of Object.entries(table)) if (line.startsWith(k)) return { ok: true, code: 0, stdout: "", stderr: "", ...v };
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };

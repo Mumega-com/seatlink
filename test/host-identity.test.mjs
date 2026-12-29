@@ -124,6 +124,7 @@ function fakeRun() {
   const calls = [];
   const run = async (cmd, args) => {
     calls.push([cmd, ...args].join(" "));
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: [OTHER_BOT, ORCA_BOT] } }), stderr: "" };
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
     if (args.join(" ").startsWith("--user show -p LoadState")) return { ok: true, code: 0, stdout: "not-found\n", stderr: "" };
@@ -479,7 +480,7 @@ test("a runtime label naming a bot this computer lacks never falls through to an
   // init asks, by name; --yes leaves it out and says why.
   const agent = { ...missing, agent_id: BOT_AGENT };
   const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, grants: { [GUEST_HOST]: [agent] } });
-  const scoutOnly = () => { const r = fakeRun(); return async (cmd, args) => (args[0] === "bot" ? { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: [OTHER_BOT] } }), stderr: "" } : r(cmd, args)); };
+  const scoutOnly = () => { const r = fakeRun(); return async (cmd, args) => (args[0] === "bot" && args.at(-1) !== "--help" ? { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: [OTHER_BOT] } }), stderr: "" } : r(cmd, args)); };
   const io = makeTestIo(["", "", "0", "y"]);
   assert.equal(await main(["init", "--no-service"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl, run: scoutOnly() }) }), 0, io.text());
   assert.match(io.text(), /mupot says "Scout" runs as the Orca bot "Juniper", but no bot here has that name\.\n  Which Orca bot is "Scout"\?\n    1\) Scout\n    0\) none of these/);

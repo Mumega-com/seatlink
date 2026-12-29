@@ -812,6 +812,7 @@ test("doctor and init: include orca_bot_id in unmatched diagnostic output when p
   const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [x]: HOST_ID } });
   srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-missing-99" });
   const run = async (cmd, args) => {
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: [{ id: "bot-other", name: "Alpha", agent: "claude", paused: false }] } }), stderr: "" };
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
     if (args.join(" ").startsWith("--user show -p LoadState")) return { ok: true, code: 0, stdout: "not-found\n", stderr: "" };
@@ -1052,6 +1053,7 @@ test("P2-b: bound orca_bot_id conflict never offers unrelated local bots in matc
   for (const g of granted) srv.whoami.grant(HOST_ID, g);
 
   const run = async (cmd, args) => {
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: localBots } }), stderr: "" };
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
     return { ok: true, code: 0, stdout: "", stderr: "" };

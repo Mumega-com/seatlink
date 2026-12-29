@@ -19,7 +19,7 @@ function runner({ withToken, firstThrows = false, verified = true }) {
     thisHost: () => "test-host", hasManagedFleet: () => false, grantReloadEnabled: () => false, watchGrantReload: async () => {}, loadHostKey: () => null, // 0.2.2: no init fleet here, so no bot lookup (lib/grant-watch.mjs)
     resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({ alert() {}, clear() {} }), // 0.2.0 config keys (lib/local-paths.mjs)
     os, path, createApprovalCache: () => ({ ask: async () => null }), createSeatlink: () => service, herdrServedUuids: () => [],
-    makeOrca: () => ({}), makeRegistry: () => ({ lookup: name => ({ handle: `term-${name}` }) }),
+    resolveOrcaCli: () => 'orca', makeOrca: () => ({}), makeRegistry: () => ({ lookup: name => ({ handle: `term-${name}` }) }),
     probeSeats() {}, makeStatusReporter: () => ({}), clampStatusInterval: () => 0,
     makeOrcaMailBridge: opts => { options = opts; return { pass: async args => { calls.push(args); if (firstThrows && args.seat === 'a') throw new Error('fixture state write failed'); } }; },
     clampFlightTick: () => 20000, makeOperatorNotifier: () => notify, makeSpool: () => { throw new Error('unexpected spool'); },

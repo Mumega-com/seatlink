@@ -98,8 +98,8 @@ export function computer({ node = process.execPath } = {}) {
   if (node) fs.symlinkSync(node, path.join(c.tools, "node"));
   const fake = (name, text) => fs.writeFileSync(path.join(c.tools, name), text, { mode: 0o755 });
   fake("npm", FAKE_NPM);
-  // A computer with Orca has an `orca` command; no test asks it anything.
-  fake("orca", "#!/bin/sh\nexit 1\n");
+  // A computer with Orca has an `orca` command. This one has no bots.
+  fake("orca", `#!/bin/sh\ncase "$*" in *--help*) echo 'Usage: orca bot list [--json]'; exit 0;; esac\necho '{"ok":true,"result":{"bots":[]}}'\n`);
   fake("systemctl", FAKE_SYSTEMCTL);
   fake("pgrep", "#!/bin/sh\nexit 1\n");
   fake("loginctl", "#!/bin/sh\necho yes\n");

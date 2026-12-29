@@ -34,6 +34,7 @@ const jsonResp = (status, body) => new Response(JSON.stringify(body), { status, 
 
 const fakeBotRun = (bots = [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }]) =>
   async (cmd, args) => {
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") {
       return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots } }), stderr: "" };
     }

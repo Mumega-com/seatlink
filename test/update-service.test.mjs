@@ -23,7 +23,8 @@ function fakeRun(table = {}) {
   const run = async (cmd, args) => {
     calls.push([cmd, ...args].join(" "));
     for (const [k, v] of Object.entries(table)) if ([cmd, ...args].join(" ").startsWith(k)) return typeof v === "function" ? v(cmd, args) : { ok: true, code: 0, stdout: "", stderr: "", ...v };
-    return { ok: true, code: 0, stdout: "", stderr: "" };
+    const stdout = args.join(" ") === "bot list --help" ? "Usage: orca bot list [--json]" : args.join(" ") === "bot list --json" ? '{"ok":true,"result":{"bots":[]}}' : "";
+    return { ok: true, code: 0, stdout, stderr: "" };
   };
   run.calls = calls;
   return run;
@@ -211,7 +212,7 @@ const ABSENT_LINUX = { "systemctl --user show -p LoadState": { stdout: "not-foun
 const ABSENT_MAC = { "launchctl print": { ok: false, code: 113, stderr: 'Bad request.\nCould not find service "com.mumega.mupot-seatlink" in domain for user gui: 501\n' } };
 const LOADED_FROM = (file) => ({ "systemctl --user show -p LoadState": { stdout: "loaded\n" }, "systemctl --user show -p FragmentPath": { stdout: file + "\n" } });
 
-const PATHS = { node: "/usr/bin/node", pluginDir: "/opt/sl/orca-plugin/mupot-seatlink", configFile: "/home/g/.config/orca-seatlink/fleets.json", pathEnv: "/home/g/.config/orca/cli/bin:/usr/bin:/bin" };
+const PATHS = { node: "/usr/bin/node", pluginDir: "/opt/sl/orca-plugin/mupot-seatlink", configFile: "/home/g/.config/orca-seatlink/fleets.json", env: {}, pathEnv: "/home/g/.config/orca/cli/bin:/usr/bin:/bin" };
 
 test("systemd unit: absolute paths, quoted, % escaped, no secret, restarts only on failure", () => {
   const u = renderSystemdUnit({ ...PATHS, pluginDir: "/opt/50%/sl" });
@@ -539,7 +540,7 @@ test("a LaunchAgent keeps your own variables and the config place", async () => 
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const old = renderLaunchdPlist({ node: "/usr/bin/node", pluginDir: "/old", home, configFile: "/mine & yours.json", pathEnv: "/opt/my/bin:/usr/bin" }).replace("<key>PATH</key>", "<key>MINE</key>\n    <string>a&amp;b</string>\n    <key>PATH</key>");
   fs.writeFileSync(file, old);
-  const r = await installService({ platform: "darwin", home, uid: 501, ...PATHS, env: {}, configFile: "/mine & yours.json", config: { serve: "headless", fleets: [] }, run: fakeRun({ "launchctl print": { ok: false, code: 113, stderr: "Could not find service" }, pgrep: { ok: false, code: 1 } }) });
+  const r = await installService({ platform: "darwin", home, uid: 501, ...PATHS, configFile: "/mine & yours.json", config: { serve: "headless", fleets: [] }, run: fakeRun({ "launchctl print": { ok: false, code: 113, stderr: "Could not find service" }, pgrep: { ok: false, code: 1 } }) });
   assert.equal(r.ok, true, r.what);
   const after = fs.readFileSync(file, "utf8");
   assert.match(after, /<key>MINE<\/key>\s*<string>a&amp;b<\/string>/);
@@ -635,10 +636,17 @@ const again = async (home) => {
   return { ...r, unit: fs.readFileSync(unitOf(home), "utf8") };
 };
 const settings = (text, key) => text.split("\n").filter((l) => new RegExp(`^${key}\\s*=`).test(l));
+// What systemd-analyze says about our unit, and only that. It makes a socket below the runtime folder,
+// whose path has a length limit, so it gets a short folder of its own.
 const analyze = (file, home) => {
-  const r = spawnSync("systemd-analyze", ["--user", "--man=no", "--generators=no", "verify", file], { encoding: "utf8", env: { HOME: home, PATH: "/usr/bin:/bin", XDG_RUNTIME_DIR: home } });
-  if (r.error) return null;
-  return `${r.stderr}${r.stdout}`.split("\n").filter((l) => l.includes("mupot-seatlink") || /Refus/.test(l));
+  const runtime = fs.mkdtempSync("/tmp/sl-");
+  try {
+    const r = spawnSync("systemd-analyze", ["--user", "--man=no", "--generators=no", "verify", file], { encoding: "utf8", env: { HOME: home, PATH: "/usr/bin:/bin", XDG_RUNTIME_DIR: runtime } });
+    if (r.error) return null;
+    return `${r.stderr}${r.stdout}`.split("\n").filter((l) => l.includes(path.basename(file)));
+  } finally {
+    fs.rmSync(runtime, { recursive: true, force: true });
+  }
 };
 
 test("blanks around \"=\" in the old file do not give a setting twice", { skip: process.platform === "win32" }, async () => {
@@ -730,7 +738,7 @@ test("a LaunchAgent keeps your other keys, your log file and your interval, and 
     .replace(/<string>[^<]*headless\.err\.log<\/string>/, "<string>/var/mine.log</string>");
   fs.writeFileSync(file, old);
   fs.chmodSync(file, 0o600);
-  const go = () => installService({ platform: "darwin", home, uid: 501, ...PATHS, env: {}, configFile: "/c.json", config: { serve: "headless", fleets: [] }, run: fakeRun({ "launchctl print": { ok: false, code: 113, stderr: "Could not find service" }, pgrep: { ok: false, code: 1 } }) });
+  const go = () => installService({ platform: "darwin", home, uid: 501, ...PATHS, configFile: "/c.json", config: { serve: "headless", fleets: [] }, run: fakeRun({ "launchctl print": { ok: false, code: 113, stderr: "Could not find service" }, pgrep: { ok: false, code: 1 } }) });
   const r = await go();
   assert.equal(r.ok, true, r.what);
   const after = fs.readFileSync(file, "utf8");

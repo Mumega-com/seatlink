@@ -76,7 +76,7 @@ if (lock) {
 function serve() {
   const host = thisHost();
   if (!hasManagedFleet(fileConfig, host)) return startServing(null, null);
-  const grantDeps = { host, fetchImpl: fetch, approvals: createApprovalCache(), reasonLog: makeApprovalReasonLog(log), listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }) };
+  const grantDeps = { host, fetchImpl: fetch, approvals: createApprovalCache(), reasonLog: makeApprovalReasonLog(log), listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli({ pathFirst: true }) }) };
   // The approval link is asked for in the background: serving never waits for it.
   return resolveGrantedSeats({ config: fileConfig, ...grantDeps, deferApproval: true, explicit: reload }).then(
     (granted) => {
@@ -99,12 +99,12 @@ function serve() {
 }
 
 function startServing(granted, grantDeps) {
-  const orca = makeOrca();
+  const orca = makeOrca({ cli: resolveOrcaCli({ pathFirst: true }) });
   // The runner has always read the neutral roster path, so it takes no older fallback (legacy: false).
   const HERDR_ROSTER = resolveHerdrSeatsFile({ config, log, legacy: false });
   const notifyOperator = makeOperatorNotifier({ script: resolveNotifyScript({ config, log }) });
   const approvals = grantDeps?.approvals ?? createApprovalCache();
-  service = createSeatlink({ config, orca, log, approvals, listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }), herdrUuids: () => herdrServedUuids(HERDR_ROSTER), alerter: makeAlerter({ log, notify: notifyOperator }), ...(lock ? { fence: () => lock.verify() } : {}) });
+  service = createSeatlink({ config, orca, log, approvals, listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli({ pathFirst: true }) }), herdrUuids: () => herdrServedUuids(HERDR_ROSTER), alerter: makeAlerter({ log, notify: notifyOperator }), ...(lock ? { fence: () => lock.verify() } : {}) });
   const registry = makeRegistry({ orca });
   // service-status.json for `seatlink doctor` (lib/health.mjs): local, no secrets, written only
   // while this runner serves (not while fenced) and at most once a minute unless a seat changed.

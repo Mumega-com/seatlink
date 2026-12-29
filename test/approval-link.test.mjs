@@ -287,6 +287,7 @@ function guestHome({ seats = false } = {}) {
 }
 function fakeRun(bots = [OTHER_BOT, ORCA_BOT]) {
   return async (cmd, args) => {
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots } }), stderr: "" };
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
     if (args.join(" ").startsWith("--user show -p LoadState")) return { ok: true, code: 0, stdout: "not-found\n", stderr: "" };
