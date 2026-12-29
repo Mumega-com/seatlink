@@ -1,0 +1,314 @@
+// `seatlink connect` ends on the person's decision, not on the full list of bots, and saves what was
+// approved. Fake mupot, fake Orca, fake clock: no network, no real service.
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { main as cliMain } from "../lib/setup/cli.mjs";
+import { makeTestIo } from "../lib/setup/io.mjs";
+import { createHostKey, publicKeyX } from "../lib/setup/hostkey.mjs";
+import { MANAGED_BY } from "../lib/grant-seats.mjs";
+import { createSeatlink } from "../lib/service.mjs";
+import { discoverableBots, resolveGrantedSeats, watchGrants } from "../lib/grant-watch.mjs";
+import { createApprovalCache } from "../lib/approval-link.mjs";
+import { approvalServer } from "./fixtures/approval-server.mjs";
+
+const API = "https://pot.example";
+const TENANT = "example-tenant";
+const HOST_ID = "11111111-2222-4333-8444-555555555555";
+const AGENT_ALPHA = "aaaaaaaa-0000-4000-8000-000000000001";
+const AGENT_BETA = "aaaaaaaa-0000-4000-8000-000000000002";
+const MIN = 60_000;
+
+const bot = (name) => ({ id: `bot-${name.toLowerCase()}`, name, agent: "claude", paused: false });
+const grant = (name, id) => ({ agent_id: id, slug: name.toLowerCase(), name, runtime: "claude", orca_bot_id: `bot-${name.toLowerCase()}` });
+const ALPHA = grant("Alpha", AGENT_ALPHA);
+const BETA = grant("Beta", AGENT_BETA);
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "seatlink-decision-"));
+const cfgFile = (home) => path.join(home, ".config/orca-seatlink/fleets.json");
+const keyFile = (home) => path.join(home, ".config/orca-seatlink/host-key.jwk");
+
+function fakeRun(bots) {
+  let installed = false;
+  const calls = [];
+  const ok = (stdout = "") => ({ ok: true, code: 0, stdout, stderr: "" });
+  const run = async (cmd, args) => {
+    calls.push([cmd, ...args].join(" "));
+    if (args[0] === "bot") return ok(JSON.stringify({ ok: true, result: { bots } }));
+    if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
+    if (cmd === "systemctl") {
+      if (args.includes("enable") || args.includes("restart")) installed = true;
+      if (args.includes("LoadState")) return ok(installed ? "loaded\n" : "not-found\n");
+      if (args.includes("is-active")) return installed ? ok("active\n") : { ok: false, code: 3, stdout: "inactive\n", stderr: "" };
+      if (args.includes("is-enabled")) return installed ? ok("enabled\n") : { ok: false, code: 1, stdout: "disabled\n", stderr: "" };
+      if (args.includes("MainPID")) return ok("4242\n");
+    }
+    return ok(cmd === "loginctl" ? "yes\n" : "");
+  };
+  run.calls = calls;
+  return run;
+}
+
+// A computer with `names` as its Orca bots. `enrolled`: the grants it already has (undefined: it is
+// new). `answer(poll, person)` runs before each poll: the person's (or mupot's) doing.
+function setup({ names = ["Alpha", "Scratch"], enrolled, answer = () => {}, interactive = false, args = [], seats, wrapFetch, deps: over = {} } = {}) {
+  const home = tmp();
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, allowAddBots: true });
+  let x = null;
+  const register = () => srv.register((x ??= publicKeyX(keyFile(home))), HOST_ID);
+  if (enrolled) {
+    fs.mkdirSync(path.dirname(keyFile(home)), { recursive: true });
+    createHostKey(keyFile(home));
+    register();
+    for (const g of enrolled) srv.whoami.grant(HOST_ID, g);
+  }
+  if (seats) {
+    fs.writeFileSync(cfgFile(home), JSON.stringify({
+      config_version: 1, serve: "headless", serve_lock: true, mupot_api_url: API, mupot_tenant: TENANT,
+      fleets: [{ name: "f", managed_by: MANAGED_BY, host: "example-host", host_agent_id: HOST_ID, host_key_file: keyFile(home), mode: "live", transport: "channel", auth_mode: "oauth-harness", seats }],
+    }));
+  }
+  const person = { approveComputer: register, grant: (g) => srv.whoami.grant(HOST_ID, g), stop: (s) => srv.whoami.stop(HOST_ID, s) };
+  const io = makeTestIo();
+  io.interactive = interactive;
+  const clock = { start: Date.now(), t: Date.now() };
+  const state = { polls: 0 };
+  const run = fakeRun(names.map(bot));
+  const go = () => cliMain(["connect", "--url", API, "--tenant", TENANT, "--no-open", ...args], {
+    io, home, env: { HOME: home }, siblingConfig: "/nonexistent/seatlink-decision/fleets.json", platform: "linux", uid: process.getuid(),
+    hostName: "example-host", orcaCli: "/usr/bin/orca", node: "/usr/bin/node", nodeVersion: "v22.14.0", pluginDir: path.join(import.meta.dirname, ".."),
+    stateDir: path.join(home, "state"), run, fetchImpl: wrapFetch ? wrapFetch(srv.fetchImpl) : srv.fetchImpl, now: () => clock.t,
+    sleep: async (ms) => { clock.t += ms; answer(++state.polls, person, (clock.t - clock.start) / MIN); },
+    ...over,
+  });
+  const config = () => (fs.existsSync(cfgFile(home)) ? JSON.parse(fs.readFileSync(cfgFile(home), "utf8")) : null);
+  const woken = () => config().fleets[0].seats.filter((s) => s.enabled !== false).map((s) => s.bot_name);
+  return { home, io, run, go, config, woken, state, clock, srv };
+}
+
+const installed = (run) => run.calls.some((c) => c.includes("systemctl --user enable mupot-seatlink.service"));
+
+test("a new computer with one bot that cannot be approved saves the approved one and installs the service", async () => {
+  const s = setup({ answer: (n, p) => { if (n === 1) { p.approveComputer(); p.grant(ALPHA); } } });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.deepEqual(s.woken(), ["Alpha"]);
+  assert.ok(installed(s.run));
+  assert.ok(s.io.out.includes("  · Not approved: Scratch. When Scratch has an agent of the same name in mupot, run `seatlink connect` again."), s.io.text());
+  assert.equal(s.state.polls, 2, "the answer, then one more look");
+});
+
+test("a decision that arrives in two answers is read whole", async () => {
+  const s = setup({ names: ["Alpha", "Beta"], answer: (n, p) => {
+    if (n === 1) p.approveComputer();
+    if (n === 2) { p.grant(ALPHA); p.grant(BETA); }
+  } });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.deepEqual(s.woken().sort(), ["Alpha", "Beta"]);
+  assert.doesNotMatch(s.io.text(), /Not approved/);
+});
+
+test("--plugin, enrolled: waits for the list to grow, then saves the old and the new bot", async () => {
+  const s = setup({ args: ["--plugin"], names: ["Alpha", "Beta", "Scratch"], enrolled: [ALPHA], answer: (n, p) => { if (n === 4) p.grant(BETA); } });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.deepEqual(s.woken().sort(), ["Alpha", "Beta"]);
+  assert.equal(s.state.polls, 5);
+  assert.match(s.io.text(), /Not approved: Scratch\./);
+});
+
+test("--plugin, enrolled: a grant that matches no bot here still ends the wait", async () => {
+  const s = setup({ args: ["--plugin"], enrolled: [ALPHA], answer: (n, p) => { if (n === 1) p.grant({ agent_id: AGENT_BETA, slug: "elsewhere", name: "Elsewhere", runtime: "claude" }); } });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.equal(s.state.polls, 2);
+  assert.deepEqual(s.woken(), ["Alpha"]);
+});
+
+test("--plugin, enrolled: a requested bot a person stopped ends the wait", async () => {
+  const s = setup({ args: ["--plugin"], enrolled: [ALPHA], answer: (n, p) => { if (n === 2) p.stop({ agent_id: AGENT_BETA, stopped_at: "2026-01-01T00:00:00Z", orca_bot_id: "bot-scratch" }); } });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.equal(s.state.polls, 2);
+  assert.deepEqual(s.woken(), ["Alpha"]);
+  assert.doesNotMatch(s.io.text(), /Not approved/);
+});
+
+test("--plugin, enrolled, no answer: five minutes also in a terminal, saves what it may wake, says to run it again", async () => {
+  const s = setup({ args: ["--plugin"], interactive: true, enrolled: [ALPHA] });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.deepEqual(s.woken(), ["Alpha"]);
+  const minutes = (s.clock.t - s.clock.start) / MIN;
+  assert.ok(minutes >= 5 && minutes < 6, `${minutes}`);
+  assert.match(s.io.text(), /The request for Scratch is still open: https:\/\/pot\.example\/computers\/approve\/creq_[0-9a-f]{32} \(Code: [0-9A-Z]{4}-[0-9A-Z]{4}\)\./);
+  assert.match(s.io.text(), /After you approve, run `seatlink connect --plugin` again\./);
+  assert.doesNotMatch(s.io.text(), /Approved by mupot|Timed out|Still waiting/);
+});
+
+test("a computer that was never enrolled and gets no answer: an error with link and code, nothing saved", async () => {
+  const s = setup();
+  assert.equal(await s.go(), 1);
+  assert.match(s.io.text(), /Timed out/);
+  assert.match(s.io.text(), /computers\/approve\/creq_.*Code: /s);
+  assert.equal(s.config(), null);
+});
+
+test("an older mupot that sends no grant list: no answer changes nothing", async () => {
+  const s = setup({
+    enrolled: [ALPHA],
+    seats: [{ seat: "alpha", harness: "claude", mupot_agent_id: AGENT_ALPHA, delivery_kind: "bot", bot_id: "bot-alpha", bot_name: "Alpha", enabled: true }],
+    wrapFetch: (f) => async (url, init) => {
+      const res = await f(url, init);
+      if (!String(url).endsWith("/whoami")) return res;
+      const { granted, ...body } = await res.json();
+      return new Response(JSON.stringify(body), { status: res.status, headers: { "content-type": "application/json" } });
+    },
+  });
+  const before = s.config();
+  assert.equal(await s.go(), 1, s.io.text());
+  assert.deepEqual(s.config(), before);
+});
+
+test("in an interactive terminal connect waits past five minutes and says so at most once a minute", async () => {
+  const s = setup({ interactive: true, answer: (n, p, minutes) => { if (minutes >= 20) { p.approveComputer(); p.grant(ALPHA); } } });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.deepEqual(s.woken(), ["Alpha"]);
+  const still = s.io.out.filter((l) => /Still waiting/.test(l));
+  assert.ok(still.length >= 15 && still.length <= 20, `${still.length} lines`);
+  assert.ok(still.every((l) => !l.includes("\n")));
+});
+
+test("in an interactive terminal connect gives up after 30 minutes", async () => {
+  const s = setup({ interactive: true });
+  assert.equal(await s.go(), 1);
+  const minutes = (s.clock.t - s.clock.start) / MIN;
+  assert.ok(minutes >= 30 && minutes < 31, `${minutes}`);
+});
+
+test("not interactive, and --json in a terminal: five minutes, no waiting lines", async () => {
+  for (const over of [{ interactive: false }, { interactive: true, args: ["--json"] }]) {
+    const s = setup(over);
+    assert.equal(await s.go(), 1);
+    const minutes = (s.clock.t - s.clock.start) / MIN;
+    assert.ok(minutes >= 5 && minutes < 6, `${minutes}`);
+    assert.doesNotMatch(s.io.text(), /Still waiting/);
+  }
+});
+
+test("a new computer approved with no bot: the config is written and the service can serve it", async () => {
+  const s = setup({ answer: (n, p) => { if (n === 1) p.approveComputer(); } });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.deepEqual(s.woken(), []);
+  assert.equal(s.config().fleets[0].host_agent_id, HOST_ID);
+  assert.ok(installed(s.run));
+  assert.match(s.io.text(), /Not approved: Alpha, Scratch\. Seatlink wakes no bot yet\. When they have agents of the same names in mupot, run `seatlink connect` again\./);
+  const service = createSeatlink({ config: s.config(), orca: {}, log: () => {} });
+  await service.start();
+  await service.stop();
+  assert.equal(service.seats.size, 0);
+});
+
+test("Ctrl-C while waiting writes nothing, on a new and on an enrolled computer", async () => {
+  for (const [over, at] of [[{}, 2], [{ enrolled: [ALPHA], args: ["--plugin"] }, 2], [{ enrolled: [ALPHA], args: ["--plugin"], answer: (n, p) => { if (n === 1) p.grant(BETA); } }, 2]]) {
+    const ac = new AbortController();
+    const s = setup({ ...over, names: ["Alpha", "Beta", "Scratch"], answer: (n, p) => { over.answer?.(n, p); if (n === at) ac.abort(); }, deps: { signal: ac.signal } });
+    assert.equal(await s.go(), 1, s.io.text());
+    assert.equal(s.config(), null);
+    assert.ok(!installed(s.run));
+    assert.match(s.io.text(), /Stopped before anything was saved/);
+  }
+});
+
+test("an old config with a switched-off seat keeps it", async () => {
+  const off = { seat: "scratch", harness: "claude", mupot_agent_id: "aaaaaaaa-0000-4000-8000-000000000009", delivery_kind: "bot", bot_id: "bot-scratch", bot_name: "Scratch", enabled: false };
+  const s = setup({ names: ["Alpha", "Beta", "Scratch"], enrolled: [ALPHA, BETA], seats: [off] });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.deepEqual(s.config().fleets[0].seats.find((x) => x.enabled === false), off);
+  assert.deepEqual(s.woken().sort(), ["Alpha", "Beta"]);
+  assert.doesNotMatch(s.io.text(), /Not approved|Approve /);
+});
+
+test("--json names the bots that were not approved and keeps its shape", async () => {
+  const s = setup({ args: ["--json"], answer: (n, p) => { if (n === 1) { p.approveComputer(); p.grant(ALPHA); } } });
+  assert.equal(await s.go(), 0, s.io.text());
+  const out = JSON.parse(s.io.text());
+  assert.equal(out.phase, "ready");
+  assert.equal(out.approval.status, "approved");
+  assert.deepEqual(out.not_approved, ["Scratch"]);
+  assert.deepEqual(out.bots.map((b) => b.name), ["Alpha"]);
+});
+
+test("--plugin says to run connect again, since nothing asks by itself there", async () => {
+  const s = setup({ args: ["--plugin"], answer: (n, p) => { if (n === 1) { p.approveComputer(); p.grant(ALPHA); } } });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.match(s.io.text(), /Not approved: Scratch\. When Scratch has an agent of the same name in mupot, run `seatlink connect --plugin` again\./);
+  assert.doesNotMatch(s.io.text(), /by itself/);
+});
+
+test("an approved computer does not wait: it saves, installs and shows link, code and what to approve", async () => {
+  const s = setup({ names: ["Alpha", "Beta"], enrolled: [ALPHA], interactive: true });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.equal(s.state.polls, 0);
+  assert.deepEqual(s.woken(), ["Alpha"]);
+  assert.ok(installed(s.run));
+  const out = s.io.out;
+  const i = out.indexOf("  Approve the new bots here (each needs an agent of the same name in mupot). From then on Seatlink wakes them; you do not have to run this again.");
+  assert.ok(i > out.findIndex((l) => /Saved /.test(l)), s.io.text());
+  assert.match(out[i - 1], /^  https:\/\/pot\.example\/computers\/approve\/creq_[0-9a-f]{32}$/);
+  assert.match(out[i - 2], /^  Code: [0-9A-Z]{4}-[0-9A-Z]{4}$/);
+});
+
+test("an approved computer with --json does not wait and names what is not approved yet", async () => {
+  const s = setup({ enrolled: [ALPHA], args: ["--json"] });
+  assert.equal(await s.go(), 0, s.io.text());
+  const out = JSON.parse(s.io.text());
+  assert.equal(s.state.polls, 0);
+  assert.equal(out.approval.status, "pending");
+  assert.match(out.approval.url, /computers\/approve\/creq_/);
+  assert.deepEqual(out.not_approved, ["Scratch"]);
+});
+
+// What the installed service does next, with the config connect wrote and the same mupot.
+for (const [title, enrolled] of [["one bot", [ALPHA]], ["no bot", []]]) {
+  test(`the running service picks up an approval given after connect ended (${title} approved before)`, async () => {
+    const s = setup({ names: ["Alpha", "Beta"], enrolled });
+    const requests = [];
+    const fetchImpl = async (url, init) => {
+      const res = await s.srv.fetchImpl(url, init);
+      if (String(url).endsWith("/approval-request")) requests.push(await res.clone().json());
+      return res;
+    };
+    assert.equal(await s.go(), 0, s.io.text());
+    const config = s.config();
+    const deps = { config, host: "example-host", fetchImpl: s.srv.fetchImpl, listBots: async () => ({ ok: true, bots: ["Alpha", "Beta"].map(bot) }), approvals: createApprovalCache() };
+    // connect asked once through the server's own door; ask again as the service does and compare.
+    const first = s.srv.calls.length;
+    const current = await resolveGrantedSeats(deps);
+    const ac = new AbortController();
+    let sleeps = 0;
+    const logs = [];
+    let changed = null;
+    await watchGrants({
+      ...deps, fetchImpl, current, signal: ac.signal, log: (l) => logs.push(l), onChange: async (res) => { changed = res; },
+      sleep: async () => { if (++sleeps === 2) s.srv.whoami.grant(HOST_ID, BETA); if (sleeps > 10) ac.abort(); },
+    });
+    assert.ok(changed?.added.includes("Beta"), logs.join("\n"));
+    assert.equal(first, 1);
+    const url = s.io.text().match(/https:\/\/pot\.example\/computers\/approve\/creq_[0-9a-f]{32}/)[0];
+    // The service asks too, at its start, and gets the same open request back.
+    assert.equal(requests.length, 1);
+    for (const r of requests) assert.deepEqual([r.url, r.created], [url, false]);
+  });
+}
+
+test("a seat switched off in a hand-made fleet does not hold its bot back", async () => {
+  const s = setup({ names: ["Alpha", "Beta", "Scratch"], enrolled: [ALPHA] });
+  fs.writeFileSync(cfgFile(s.home), JSON.stringify({
+    config_version: 1, serve: "headless", serve_lock: true, mupot_api_url: API, mupot_tenant: TENANT,
+    fleets: [{ name: "hand", host: "example-host", seats: [{ seat: "s", mupot_agent_id: "aaaaaaaa-0000-4000-8000-000000000009", bot_id: "bot-scratch", enabled: false }] }],
+  }));
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.deepEqual(s.srv.calls.map((c) => c.body.bots.map((b) => b.name)), [["Beta", "Scratch"]]);
+  assert.deepEqual(
+    discoverableBots({ config: s.config(), host: "example-host", bots: { ok: true, bots: ["Alpha", "Beta", "Scratch"].map(bot) }, granted: [ALPHA] }).map((b) => b.name),
+    ["Beta", "Scratch"],
+  );
+});

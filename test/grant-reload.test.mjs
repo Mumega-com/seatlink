@@ -536,7 +536,7 @@ test("the loop keeps asking for local bots that are not granted yet, once per ch
 });
 
 test("unwokenBots leaves out served, granted, stopped and turned-off bots", () => {
-  const fileConfig = { fleets: [{ host: "h", seats: [{ bot_id: "bot-scout", enabled: false }] }] };
+  const fileConfig = { fleets: [{ managed_by: "seatlink init", host: "h", seats: [{ bot_id: "bot-scout", enabled: false }] }] };
   const served = new Map([[A1, { spec: { bot_id: "bot-juniper" } }]]);
   const out = unwokenBots({ fileConfig, host: "h", bots: listed([...BOTS, { id: "bot-x", name: "X" }, { id: "bot-y", name: "Y" }]), served, granted: [grant(A2, "Loom", "bot-loom")], stopped: [{ agent_id: A3, orca_bot_id: "bot-x" }] });
   assert.deepEqual(out.map((b) => b.id), ["bot-y"]);

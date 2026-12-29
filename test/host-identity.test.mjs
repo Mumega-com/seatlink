@@ -375,7 +375,8 @@ test("the service waits quietly for the admin, then asks to restart once a bot i
   assert.deepEqual(changed.added, ["Juniper"]);
   assert.notEqual(servedKey(changed.config, "testbox"), servedKey(current.config, "testbox"));
   assert.equal(RESTART_CODE, 76);
-  assert.ok(logs.length <= 1, "no line per try");
+  // Two facts, each said once: why there is no link for the bots here, and the bot that was found.
+  assert.ok(logs.length <= 2, "no line per try");
   // Already serving its bot: continuous discovery polls locally every 5m with zero network calls while unchanged.
   const served = await resolveGrantedSeats(deps);
   const callsBefore = srv.calls.length;

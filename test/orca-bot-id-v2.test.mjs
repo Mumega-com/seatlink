@@ -621,7 +621,7 @@ test("continuous discovery: idle 5m polls make zero network calls; delta opens v
   assert.ok(logs[0].includes(`${API}/computers/approve/creq_`));
 });
 
-test("continuous discovery: stopped or expired outstanding add_bots returns to idle 5m local polling with zero network calls", async () => {
+test("continuous discovery: stopped or expired outstanding add_bots returns to idle 5m local polling; an expired one is then asked again", async () => {
   // Case A: admin stops the requested bot during reconciliation -> updates stopped snapshot, returns to idle 5m polling
   const k1 = freshKey();
   const cfg1 = makeConfig(k1.file);
@@ -659,7 +659,7 @@ test("continuous discovery: stopped or expired outstanding add_bots returns to i
   assert.deepEqual(slept1, [500, 50, 500, 500, 500], "returns to 5m idle interval once stopped bot clears pending approval");
   assert.equal(srv1.calls.length + srv1.whoami.calls.length, callsAfterStop, "zero network calls after stopped bot cleared and renamed");
 
-  // Case B: outstanding add_bots request expires -> returns to idle 5m local polling with zero network calls
+  // Case B: outstanding add_bots request expires -> no network until the next idle tick, then asked again
   let clock = Date.now();
   const sec = () => Math.floor(clock / 1000);
   const k2 = freshKey();
@@ -692,11 +692,13 @@ test("continuous discovery: stopped or expired outstanding add_bots returns to i
         clock += 120_000; // advance past 60s expiry
       } else if (t2 === 3) {
         callsAfterExpire = srv2.calls.length + srv2.whoami.calls.length;
+        assert.equal(srv2.calls.length, 1, "nothing asked before the idle interval passed");
       } else if (t2 === 5) ac2.abort();
     },
   });
-  assert.deepEqual(slept2, [500, 50, 500, 500, 500], "returns to 5m idle interval once approval expires");
-  assert.equal(srv2.calls.length + srv2.whoami.calls.length, callsAfterExpire, "zero network calls while idle after expiry");
+  assert.deepEqual(slept2, [500, 50, 500, 50, 100], "5m idle interval once approval expires, then the grant poll for the new request");
+  assert.ok(callsAfterExpire > 0);
+  assert.equal(srv2.calls.length, 2, "the expired request is made again, once");
 });
 
 test("zero-grant enrolled host: discovers newly created local bot alongside first-grant wait and reconciles onChange", async () => {
