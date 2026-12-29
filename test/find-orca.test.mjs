@@ -15,6 +15,24 @@ const posix = { skip: process.platform === "win32" };
 const REPO = path.join(import.meta.dirname, "..");
 const BOTS = [{ id: "bot_alpha", name: "Alpha", agent: "claude" }];
 
+// The real program, asked `bot list --help`, byte for byte.
+const DESKTOP_HELP = `orca-ide bot list
+
+Usage: orca-ide bot list [--json]
+
+List the bots you can reach, what each is for, and the address that reaches it
+
+Options:
+  --help                 Show this help message
+  --json                 Emit machine-readable JSON
+  --pairing-code <code>  Run against a remote Orca server using an orca://pair?... code
+  --environment <selector> Run against a saved paired Orca server (id or name), a WSL host it relays (the \`relayed-wsl:\` selector \`orca-ide host list --include-wsl\` prints), or \`local\` for this machine's own Orca over ORCA_ENVIRONMENT/ORCA_PAIRING_CODE; terminal handles belong to the server that issued them
+
+Notes:
+  A bot lives on the computer that runs the command, in ~/.orca/bots/<folder>.
+  What each is for is the first paragraph of its SOUL.md. \`orca-ide orchestration send --to bot:<name>\` mails that bot's Chat.
+  It also lists paired servers' bots (\`--on <server>\`) and, on a paired server, its connected paired computers with the bots each lets this Orca ask (\`--on-client <computer>\`).
+`;
 const HELP = `case "$*" in *--help*) printf 'orca bot list\\n\\nUsage: orca bot list [--json]\\n'; exit 0;; esac`;
 const READER_HELP = `case "$*" in *--help*) echo 'Usage: orca [option...]'; exit 0;; esac`;
 const PROGRAMS = {
@@ -70,7 +88,10 @@ function machine() {
 test("an answer is Orca's when it is the help of its `bot list`, or its list of commands", () => {
   assert.equal(answersLikeOrca("orca bot list\n\nUsage: orca bot list [--json]\n"), true);
   assert.equal(answersLikeOrca("orca\n\nUsage: orca <command> [options]\n"), true);
-  for (const other of ["", "Usage: orca [option...]", "usage: orca [option...]", "1.4.0", '{"ok":true}']) assert.equal(answersLikeOrca(other), false, other);
+  for (const other of ["", "Usage: orca [option...]", "usage: orca [option...]", "1.4.0", '{"ok":true}', "Usage: orca-ide [option...]", "Usage: orcaide bot list", "Usage: myorca bot list", "usage: orca-ide bot list"]) assert.equal(answersLikeOrca(other), false, other);
+  assert.equal(answersLikeOrca("Usage: orca-dev <command> [options]\n"), true);
+  // What the desktop app's command line prints when started without ORCA_CLI_COMMAND (1.4.324).
+  assert.equal(answersLikeOrca(DESKTOP_HELP), true);
 });
 
 for (const kind of ["reader", "refuses", "hangs"]) {

@@ -17,16 +17,17 @@ export const tmp = (p = "seatlink-install-") => fs.mkdtempSync(path.join(os.tmpd
 export const sha = (b) => crypto.createHash("sha256").update(b).digest("hex");
 export const which = (c) => { try { return execFileSync("sh", ["-c", `command -v ${c}`], { encoding: "utf8" }).trim(); } catch { return null; } };
 
-// A package as `npm pack` lays it out. Its `connect` only records that it was started.
-export function pack(version) {
+// A package as `npm pack` lays it out. Its `connect` only records that it was started, unless
+// `realCli`.
+export function pack(version, { realCli = false } = {}) {
   const d = tmp("seatlink-pack-");
   const pkg = path.join(d, "package");
-  for (const f of ["cli", "lib", "systemd", "launchd", "package.json", "orca-plugin.json"]) fs.cpSync(path.join(ROOT, f), path.join(pkg, f), { recursive: true });
+  for (const f of ["cli", "lib", "systemd", "launchd", "package.json", "orca-plugin.json", ...(realCli ? ["run-headless.mjs"] : [])]) fs.cpSync(path.join(ROOT, f), path.join(pkg, f), { recursive: true });
   for (const f of ["package.json", "orca-plugin.json"]) {
     const j = JSON.parse(fs.readFileSync(path.join(pkg, f), "utf8"));
     fs.writeFileSync(path.join(pkg, f), JSON.stringify({ ...j, version }));
   }
-  fs.writeFileSync(path.join(pkg, "cli/seatlink.mjs"), `#!/usr/bin/env node
+  if (!realCli) fs.writeFileSync(path.join(pkg, "cli/seatlink.mjs"), `#!/usr/bin/env node
 import fs from "node:fs";
 if (process.argv[2] === "connect") fs.appendFileSync(process.env.CONNECT_LOG, JSON.stringify({ tty: process.stdin.isTTY === true }) + "\\n");
 else process.exitCode = await (await import("../lib/setup/cli.mjs")).main(process.argv.slice(2));

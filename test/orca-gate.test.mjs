@@ -150,3 +150,56 @@ test("the service and the plugin start orca only through the gate", () => {
   assert.match(headless, /problem: gate\.problem/);
   assert.match(headless, /void gate\.orca\(\)/);
 });
+
+// ── a start the system refuses ───────────────────────────────────────────────────────────────
+
+const busy = () => Object.assign(new Error("spawn ETXTBSY"), { code: "ETXTBSY" });
+const HELP_TEXT = "Usage: orca bot list [--json]\n";
+// A gate on a file that is there, with the two ways of starting it made by the test.
+function refusing(run, exec) {
+  const m = machine("orca");
+  const log = [];
+  let clock = 1_000_000;
+  const gate = makeOrcaGate({ cli: "orca", env: { PATH: m.dir }, run, exec, log: (x) => log.push(x), now: () => clock });
+  return { ...m, gate, log, pass: (ms) => { clock += ms; } };
+}
+
+for (const [name, run] of [
+  ["throws", async () => { throw busy(); }],
+  ["is refused with a code", async () => ({ ok: false, code: "ETXTBSY", stdout: "", stderr: "" })],
+]) {
+  test(`the question ${name}: one line, nothing rejects, and it is asked again later`, posix, async () => {
+    let answer = run;
+    const m = refusing((...a) => answer(...a), () => assert.fail("nothing else may be started"));
+    assert.equal(await m.gate.orca(), null);
+    assert.deepEqual(m.log, [`orca at ${m.file} could not be started (ETXTBSY); asking again in a few minutes`]);
+    assert.equal(m.gate.problem(), m.log[0]);
+    assert.equal((await m.gate.run("orca", ["bot", "list", "--json"])).ok, false);
+    let calls = 0;
+    await new Promise((done) => m.gate.exec("orca", [], {}, () => { calls++; setImmediate(done); }));
+    assert.equal(calls, 1);
+    answer = async () => ({ ok: true, code: 0, stdout: HELP_TEXT, stderr: "" });
+    m.pass(ORCA_RETRY_MS);
+    assert.equal(await m.gate.orca(), m.file);
+    assert.equal(m.gate.problem(), null);
+  });
+}
+
+test("a call that throws after Orca answered: the caller gets the error, once", posix, async () => {
+  const run = async (_file, args) => {
+    if (args.includes("--help")) return { ok: true, code: 0, stdout: HELP_TEXT, stderr: "" };
+    throw busy();
+  };
+  const m = refusing(run, () => { throw busy(); });
+  assert.deepEqual(await m.gate.run("orca", ["bot", "list", "--json"]), { ok: false, code: "ETXTBSY", stdout: "", stderr: "" });
+  const got = [];
+  m.gate.exec("orca", ["orchestration", "send"], {}, (e, stdout, stderr) => got.push([e.code, stdout, stderr]));
+  await until(() => got.length);
+  await new Promise((r) => setImmediate(r));
+  assert.deepEqual(got, [["ETXTBSY", "", ""]]);
+  await assert.rejects(makeOrca({ cli: "orca", exec: m.gate.exec }).sendMail({ to: "bot:bot_alpha", type: "handoff", subject: "s", body: "b", from: "mupot-seatlink" }), (e) => e.code === "ETXTBSY");
+});
+
+async function until(what) {
+  for (const end = Date.now() + 2_000; !what() && Date.now() < end; ) await new Promise((r) => setTimeout(r, 10));
+}
