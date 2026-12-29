@@ -55,8 +55,9 @@ seatlink uninstall
 It prints the commands that stop the background service and the command that removes the program.
 Run them. In mupot, ask your admin to remove this computer's wake grants and key.
 
-To stop waking **one bot** only, open the bot's page in mupot and press **End the wake**. It works for
-every bot, also one you added later.
+To stop waking **one bot** only, open the bot's page in mupot and press **End the wake**. An admin and
+the lead of the bot's team see that button; everybody else asks one of them. It works for every bot,
+also one you added later.
 
 If your terminal says `seatlink: not found`, the install line told you what to add to your shell's
 start-up file. Until then, type `~/.local/bin/seatlink`.

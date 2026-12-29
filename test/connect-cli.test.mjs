@@ -170,7 +170,7 @@ test("connect Phase 1: exits 1 with one plain instruction when Orca is closed or
     }),
     1,
   );
-  assert.match(io.text(), /Open Orca and create a bot, then run `seatlink connect` again\./);
+  assert.match(io.text(), /in a terminal inside Orca, where `orca` works\./);
 
   // Orca open with 0 bots
   io = makeTestIo();

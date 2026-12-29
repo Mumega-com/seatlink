@@ -28,7 +28,7 @@ What can behave differently on a computer that works today:
   file. Of two that both wake, the later keeps the name, as before, and the log names the other.
 - **The background service asks mupot for new bots by itself.** It sends the names and Orca ids of bots
   that are not woken yet, so requests you did not make by hand appear in mupot. To keep a bot from
-  being woken, press "End the wake" on its page in mupot, set `"enabled": false` on its seat in the
+  being woken, press "End the wake" on its page in mupot (an admin or the bot's team lead), set `"enabled": false` on its seat in the
   fleet seatlink manages, or pause it in Orca.
 - **The service restarts itself (exit 76) for newly approved bots**, not only for the first. A service
   you set up by hand has to restart on a non-zero exit, or it stops waking at that moment. `update`
@@ -40,8 +40,12 @@ What can behave differently on a computer that works today:
   but the running service goes on with the old one until you run `seatlink service install` in a
   terminal inside Orca.
 - **What you changed by hand in the service file:** your own variables, other settings, folders on PATH
-  and the config file it reads are kept. A line Seatlink writes itself, such as the start command, is
-  written anew.
+  and the config file it reads are kept; on a Mac also your other keys, your log file and your
+  interval. A line Seatlink writes itself, such as the start command, is written anew, and comments are
+  not carried over. **The old file stays beside the new one** as `<name>.before-0.3.0`, and the update
+  says where: it is the way back.
+- **Of the `%` words in a Linux service file** Seatlink reads `%h` (your home folder) and `%%`. With
+  another one in PATH or in the config place it leaves the file as it is, says so and exits 1.
 - **A bot you only watched may be woken after the update**, because a fleet that only watches no longer
   keeps its bot or agent for itself.
 - **A fleet of another computer in the same file no longer counts as serving an agent here.**
@@ -76,11 +80,12 @@ What can behave differently on a computer that works today:
   handback is mentioned only when it is on. Ctrl-C while waiting says that nothing was saved and until
   when the link is good. `doctor` calls a stream that is pending in the first half minute "just
   started", not a fault. It does not say `ready` or "no bot is woken" where that is not so: a fleet set
-  to watch is named as watched only, and your own `live` fleet counts. `--verify` waits up to 30
+  to watch is named as watched only (also in `--json` and `--verify`), and your own `live` fleet counts. `--verify` waits up to 30
   seconds for the service to connect.
 - **Your service file keeps what you set.** `update` and `connect` write it anew and keep your own
   variables and settings, the folders on its PATH, and the config file it reads. The other commands
-  read that same config file.
+  read that same config file. The new file is no more readable than the old one was. A first
+  installation where `orca` is not found says so and writes no service.
 - **When mupot cannot be asked about new bots,** `connect` says what to do, and `--json` has
   `"approval": {"status": "failed", "reason": ...}` with `ok` still true for what is saved.
 - **The request names each bot's Orca id** as well as its name. An older mupot that does not take the id

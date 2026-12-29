@@ -60,13 +60,14 @@ main() {
     const own = await serviceStatus();
     const all = await findOtherServers({ ownPid: own.pid });
     const found = all.filter((f) => !f.startsWith("seatlink could not"));
-    const unread = all.find((f) => f.startsWith("seatlink could not read "));
+    const unread = all.find((f) => /^seatlink could not (read|check whether) /.test(f));
     if (found.length) {
       console.error(`Seatlink is set up on this computer by hand (${found.join("; ")}), so it is left alone and nothing was installed.`);
       process.exit(1);
     }
     if (unread) {
-      console.error(`${unread.replace(/^s/, "S")}, so nothing was installed. Make it readable, then run this again.`);
+      const todo = unread.startsWith("seatlink could not read ") ? "Make it readable" : "Look at it with systemctl --user status";
+      console.error(`${unread.replace(/^s/, "S")}, so nothing was installed. ${todo}, then run this again.`);
       process.exit(1);
     }
     if (own.owned) {

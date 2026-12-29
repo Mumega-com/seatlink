@@ -4,7 +4,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { UNIT_NAME, OWNER_MARKER, serviceProgram } from "../lib/setup/service-install.mjs";
-import { VERSION, OLD, server, script, computer, run, nothingLeft, readOnly, ownService, tmp } from "./fixtures/installer.mjs";
+import { VERSION, OLD, FAKE_SYSTEMCTL, server, script, computer, run, nothingLeft, readOnly, ownService, tmp } from "./fixtures/installer.mjs";
 
 const line = async (c, opts) => {
   const s = await server();
@@ -90,6 +90,16 @@ test("a hand-made unit that cannot be read stops the line with a sentence", { sk
   const r = await line(c);
   assert.equal(r.code, 1, r.out);
   assert.match(r.out, /could not read .*orca-seatlink\.service.*so nothing was installed/);
+  assert.deepEqual(c.installs(), []);
+});
+
+test("a hand-made unit whose state cannot be asked stops the line the same way", { skip: process.platform !== "linux" }, async () => {
+  const c = computer();
+  put(path.join(c.home, ".config/systemd/user/orca-seatlink.service"), "[Service]\nExecStart=/x/run-headless.mjs\n", 0o644);
+  put(path.join(c.tools, "systemctl"), FAKE_SYSTEMCTL.replace('case "$*" in', 'case "$*" in\n  *is-*orca-seatlink*) echo "no bus" >&2; exit 1 ;;'), 0o755);
+  const r = await line(c);
+  assert.equal(r.code, 1, r.out);
+  assert.match(r.out, /could not check whether orca-seatlink\.service.*so nothing was installed/);
   assert.deepEqual(c.installs(), []);
 });
 

@@ -526,3 +526,37 @@ test("with grant_reload, connect does not promise that seatlink asks again for a
   assert.match(s.io.text(), /Not approved: Scratch/);
   assert.doesNotMatch(s.io.text(), /asks for it again by itself/);
 });
+
+for (const flag of ["--json", "--verify"]) {
+  test(`connect ${flag} does not say ready about a fleet that only watches`, async () => {
+    const s = setup({ names: ["Alpha"], enrolled: [ALPHA], seats: [ALPHA_SEAT], wrapFetch: withTickets, args: [flag] });
+    rewrite(s, (c) => { c.fleets[0].mode = "shadow"; });
+    const code = await s.go();
+    assert.doesNotMatch(s.io.text(), /ready_untested|Wake channel ready|Alpha: ready/);
+    if (flag === "--json") assert.match(s.io.text(), /"wake_status": ?"watched_only"/);
+    else {
+      assert.equal(code, 1, s.io.text());
+      assert.match(s.io.text(), /Wake check failed: .*only watch/);
+    }
+  });
+}
+
+test("connect says where it kept your old service file, and --json names it", async () => {
+  for (const args of [[], ["--json"]]) {
+    const s = setup({ names: ["Alpha"], enrolled: [ALPHA], seats: [ALPHA_SEAT], wrapFetch: withTickets, args });
+    const unit = path.join(s.home, ".config/systemd/user/mupot-seatlink.service");
+    fs.mkdirSync(path.dirname(unit), { recursive: true });
+    fs.writeFileSync(unit, "# seatlink-managed-by: seatlink service install\n[Service]\nNice=5\n");
+    s.run.loaded?.();
+    await s.go();
+    const copy = `${unit}.before-`;
+    assert.ok(s.io.text().includes(copy), s.io.text());
+    if (args.length) assert.doesNotThrow(() => JSON.parse(s.io.out.join("\n")), "the note does not break the JSON");
+  }
+});
+
+test("without orca, connect says to run it in a terminal inside Orca", async () => {
+  const s = setup({ deps: { run: async () => ({ ok: false, code: "ENOENT", stdout: "", stderr: "" }) } });
+  assert.equal(await s.go(), 1, s.io.text());
+  assert.match(s.io.text(), /`orca` command was not found.*\n.*in a terminal inside Orca/);
+});

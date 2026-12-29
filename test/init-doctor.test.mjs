@@ -229,6 +229,7 @@ test("init says plainly when Orca is not reachable", async () => {
   const run = async () => ({ ok: false, code: "ENOENT", stdout: "", stderr: "" });
   assert.equal(await main(["init", "--yes"], { io, ...deps(home, { run }) }), 1);
   assert.match(io.text(), /orca command was not found/);
+  assert.match(io.text(), /in a terminal inside Orca, where `orca` works/);
   assert.match(io.text(), /Who acts: you/);
 });
 

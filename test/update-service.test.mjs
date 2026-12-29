@@ -7,9 +7,10 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { compareSemver, newestRelease, installKind, latestRelease } from "../lib/setup/version.mjs";
+import { spawnSync } from "node:child_process";
+import { compareSemver, currentVersion, newestRelease, installKind, latestRelease } from "../lib/setup/version.mjs";
 import { update } from "../lib/setup/update.mjs";
-import { renderSystemdUnit, renderLaunchdPlist, installService, uninstallService, serviceStatus, restartService, findOtherServers, checkPaths, servicePath, UNIT_NAME, LAUNCHD_LABEL } from "../lib/setup/service-install.mjs";
+import { renderSystemdUnit, renderLaunchdPlist, installService, uninstallService, serviceStatus, restartService, findOtherServers, checkPaths, servicePath, UNIT_NAME, LAUNCHD_LABEL, serviceProgram } from "../lib/setup/service-install.mjs";
 import { makeTestIo } from "../lib/setup/io.mjs";
 import { main } from "../lib/setup/cli.mjs";
 
@@ -609,4 +610,147 @@ test("a relative folder on PATH is not where the service's orca comes from", { s
   const r = await installService({ platform: "linux", home, uid: 1000, ...PATHS, pathEnv: undefined, orcaCli: "orca", env, config: { serve: "headless", fleets: [] }, run: fakeRun(ABSENT_LINUX) });
   assert.equal(r.ok, true, r.what);
   assert.ok(fs.readFileSync(r.file, "utf8").includes(`Environment="PATH=${later}:`), fs.readFileSync(r.file, "utf8"));
+});
+
+// ── an old service file, written in ways seatlink never writes it ────────────────────────────
+
+const REPO = path.join(import.meta.dirname, "..");
+const unitOf = (home) => path.join(home, ".config/systemd/user", UNIT_NAME);
+const usualConfig = (home) => {
+  const config = path.join(home, ".config/orca-seatlink/fleets.json");
+  fs.mkdirSync(path.dirname(config), { recursive: true });
+  fs.writeFileSync(config, headless("usual"));
+  return config;
+};
+// A unit of ours as 0.2.6 wrote it, then changed by the person.
+const changedUnit = (home, change, mode) => {
+  const text = renderSystemdUnit({ node: process.execPath, pluginDir: REPO, configFile: usualConfig(home), pathEnv: `${orcaFolder(home)}:/usr/bin:/bin` });
+  fs.mkdirSync(path.dirname(unitOf(home)), { recursive: true });
+  fs.writeFileSync(unitOf(home), change(text));
+  if (mode) fs.chmodSync(unitOf(home), mode);
+  return unitOf(home);
+};
+const again = async (home) => {
+  const r = await updateWithoutOrca(home, unitOf(home));
+  return { ...r, unit: fs.readFileSync(unitOf(home), "utf8") };
+};
+const settings = (text, key) => text.split("\n").filter((l) => new RegExp(`^${key}\\s*=`).test(l));
+const analyze = (file, home) => {
+  const r = spawnSync("systemd-analyze", ["--user", "--man=no", "--generators=no", "verify", file], { encoding: "utf8", env: { HOME: home, PATH: "/usr/bin:/bin", XDG_RUNTIME_DIR: home } });
+  if (r.error) return null;
+  return `${r.stderr}${r.stdout}`.split("\n").filter((l) => l.includes("mupot-seatlink") || /Refus/.test(l));
+};
+
+test("blanks around \"=\" in the old file do not give a setting twice", { skip: process.platform === "win32" }, async () => {
+  const home = linuxHome();
+  changedUnit(home, (t) => t.replace(/^(ExecStart|Restart|Environment|Type|WorkingDirectory)=/gm, "$1 = "));
+  const r = await again(home);
+  assert.equal(r.code, 0, r.io.text());
+  for (const key of ["ExecStart", "Restart", "Type", "WorkingDirectory"]) assert.equal(settings(r.unit, key).length, 1, `${key}\n${r.unit}`);
+  assert.equal(settings(r.unit, "Environment").length, 2, r.unit);
+  assert.ok(r.unit.includes(`${home}/orca bin`), r.unit);
+  const said = analyze(unitOf(home), home);
+  if (said) assert.deepEqual(said, []);
+});
+
+test("the start command is read with blanks around \"=\" and with %h", () => {
+  assert.equal(serviceProgram('[Service]\nExecStart = "/usr/bin/node" "/a/run-headless.mjs"\n'), "/a/run-headless.mjs");
+  assert.equal(serviceProgram('[Service]\nExecStart="/usr/bin/node" "%h/a/run-headless.mjs"\n', "/home/p"), "/home/p/a/run-headless.mjs");
+});
+
+test("%h in the old file is the home folder, for the config place and for PATH", { skip: process.platform === "win32" }, async () => {
+  const home = linuxHome();
+  const mine = path.join(home, "mine.json");
+  fs.writeFileSync(mine, headless("mine"));
+  changedUnit(home, (t) => t.replace(/ORCA_SEATLINK_CONFIG=[^"]*/, "ORCA_SEATLINK_CONFIG=%h/mine.json").replace(/PATH=[^"]*/, "PATH=%h/orca bin:/usr/bin"));
+  const r = await again(home);
+  assert.equal(r.code, 0, r.io.text());
+  assert.ok(r.unit.includes(`ORCA_SEATLINK_CONFIG=${mine}"`), r.unit);
+  assert.ok(r.unit.includes(`${home}/orca bin:`), r.unit);
+});
+
+for (const [name, from, to] of [
+  ["the config place", /ORCA_SEATLINK_CONFIG=[^"]*/, "ORCA_SEATLINK_CONFIG=%E/mine.json"],
+  ["PATH", /PATH=/, "PATH=%S/bin:"],
+]) {
+  test(`another % word in ${name}: the file stays as it is`, async () => {
+    const home = linuxHome();
+    changedUnit(home, (t) => t.replace(from, to));
+    const before = fs.readFileSync(unitOf(home), "utf8");
+    const r = await again(home);
+    assert.equal(r.code, 1, r.io.text());
+    assert.match(r.io.text(), /%[ES].*left as it is/);
+    assert.equal(r.unit, before);
+    assert.equal(r.run.calls.some((c) => / (restart|daemon-reload|enable) /.test(`${c} `)), false);
+  });
+}
+
+test("more than one After=, Wants= and WantedBy= of yours stay, also after a second update", async () => {
+  const home = linuxHome();
+  const mine = ["After=vpn.service", "After=proxy.service", "Wants=vpn.service", "Wants=proxy.service", "WantedBy=graphical-session.target"];
+  changedUnit(home, (t) => t.replace("[Service]", `${mine.slice(0, 4).join("\n")}\n\n[Service]`).replace("WantedBy=default.target", `WantedBy=default.target\n${mine[4]}`));
+  const first = await again(home);
+  for (const line of mine) assert.ok(first.unit.split("\n").includes(line), `${line}\n${first.unit}`);
+  assert.equal(settings(first.unit, "After").length, 3, first.unit);
+  assert.equal((await again(home)).unit, first.unit);
+});
+
+const COPY = (file) => `${file}.before-${currentVersion()}`;
+
+test("the old service file is copied beside the new one, no more readable, and said once", { skip: process.platform === "win32" }, async () => {
+  const home = linuxHome();
+  changedUnit(home, (t) => `${t}# mine\n`, 0o600);
+  const before = fs.readFileSync(unitOf(home), "utf8");
+  const first = await again(home);
+  assert.equal(first.code, 0, first.io.text());
+  assert.equal(fs.readFileSync(COPY(unitOf(home)), "utf8"), before);
+  for (const file of [unitOf(home), COPY(unitOf(home))]) assert.equal(fs.statSync(file).mode & 0o777, 0o600, file);
+  assert.equal(first.io.text().split(COPY(unitOf(home))).length, 2, first.io.text());
+  const second = await again(home);
+  assert.doesNotMatch(second.io.text(), /\.before-/);
+  assert.equal(fs.readFileSync(COPY(unitOf(home)), "utf8"), before, "the first copy is the way back");
+});
+
+test("`seatlink service install` over an older file says where the copy is", async () => {
+  const home = linuxHome();
+  changedUnit(home, (t) => `${t}# mine\n`);
+  const io = makeTestIo();
+  const code = await main(["service", "install"], { io, home, env: { HOME: home }, platform: "linux", uid: 1000, run: fakeRun(LOADED_FROM(unitOf(home))), node: "/usr/bin/node", orcaCli: "/usr/bin/orca", siblingConfig: NO_SIBLING });
+  assert.equal(code, 0, io.text());
+  assert.ok(io.text().includes(COPY(unitOf(home))), io.text());
+});
+
+test("a LaunchAgent keeps your other keys, your log file and your interval, and is no more readable", { skip: process.platform === "win32" }, async () => {
+  const home = tmp();
+  const file = path.join(home, "Library/LaunchAgents", `${LAUNCHD_LABEL}.plist`);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const mine = "<key>Nice</key>\n  <integer>5</integer>\n  <key>LimitLoadToSessionType</key>\n  <string>Aqua</string>\n  <key>SoftResourceLimits</key>\n  <dict>\n    <key>NumberOfFiles</key>\n    <integer>512</integer>\n  </dict>\n  <key>LowPriorityIO</key>\n  <true/>\n  <key>WatchPaths</key>\n  <array>\n    <string>/a</string>\n  </array>";
+  const old = renderLaunchdPlist({ node: "/usr/bin/node", pluginDir: "/old", home, configFile: "/c.json", pathEnv: "/usr/bin" })
+    .replace("<integer>30</integer>", `<integer>90</integer>\n  ${mine}`)
+    .replace(/<string>[^<]*headless\.err\.log<\/string>/, "<string>/var/mine.log</string>");
+  fs.writeFileSync(file, old);
+  fs.chmodSync(file, 0o600);
+  const go = () => installService({ platform: "darwin", home, uid: 501, ...PATHS, env: {}, configFile: "/c.json", config: { serve: "headless", fleets: [] }, run: fakeRun({ "launchctl print": { ok: false, code: 113, stderr: "Could not find service" }, pgrep: { ok: false, code: 1 } }) });
+  const r = await go();
+  assert.equal(r.ok, true, r.what);
+  const after = fs.readFileSync(file, "utf8");
+  assert.ok(after.includes(mine.split("\n")[0]), after);
+  for (const piece of ["<integer>5</integer>", "<string>Aqua</string>", "<integer>512</integer>", "<key>LowPriorityIO</key>", "<string>/a</string>", "<integer>90</integer>", "<string>/var/mine.log</string>"]) assert.ok(after.includes(piece), `${piece}\n${after}`);
+  for (const key of ["Nice", "ThrottleInterval", "StandardErrorPath", "EnvironmentVariables", "KeepAlive", "Label"]) assert.equal(after.split(`<key>${key}</key>`).length, 2, `${key}\n${after}`);
+  assert.doesNotMatch(after, /headless\.err\.log<|\/old\//);
+  assert.equal(fs.statSync(file).mode & 0o777, 0o600);
+  assert.equal(fs.readFileSync(COPY(file), "utf8"), old);
+  assert.equal(r.copy, COPY(file));
+  await go();
+  assert.equal(fs.readFileSync(file, "utf8"), after, "a second update gives the same text");
+});
+
+test("a first installation without orca anywhere writes no service", { skip: process.platform === "win32" }, async () => {
+  const home = linuxHome();
+  const run = fakeRun(ABSENT_LINUX);
+  const r = await installService({ platform: "linux", home, uid: 1000, ...PATHS, pathEnv: undefined, orcaCli: "orca", env: { PATH: "/nonexistent" }, config: { serve: "headless", fleets: [] }, run });
+  assert.equal(r.ok, false);
+  assert.match(r.what, /`orca` command was not found.*no background service was set up/);
+  assert.match(r.todo, /inside Orca/);
+  assert.equal(fs.existsSync(unitOf(home)), false);
 });
