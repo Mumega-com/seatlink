@@ -409,3 +409,21 @@ test("an agent whose only fitting bot already has a kept seat is not reported as
   const w = world({ bots: [bot("Alpha")], granted: [grant("Alpha", 1), grant("Alpha", 2, { slug: "alpha-2" })], server: v1, fleets: (w) => [w.managed([seat("Alpha", 1)])] });
   for (const r of [await w.connect(), await init(w)]) assert.doesNotMatch(r.text, /More than one Orca bot|no Orca bot here|not woken/, r.text);
 });
+
+test("init and doctor do not name a switched-off bot in a new computer's request", async () => {
+  for (const command of ["init", "doctor"]) {
+    const w = world({ bots: [bot("Alpha"), bot("Off")], enrolled: false, server: v1, fleets: (w) => [w.managed([seat("Off", 8, { enabled: false })])] });
+    if (command === "init") await init(w);
+    else await cliMain(["doctor"], { io: makeTestIo(), home: w.home, env: { HOME: w.home }, siblingConfig: "/nonexistent/x", platform: "linux", uid: process.getuid(), hostName: "example-host", orcaCli: "/usr/bin/orca", node: "/usr/bin/node", nodeVersion: "v22.14.0", pluginDir: path.join(import.meta.dirname, ".."), stateDir: path.join(w.home, "state"), run: fakeRun(w), fetchImpl: w.fetchImpl });
+    assert.ok(w.asked.length, command);
+    for (const a of w.asked) assert.deepEqual(a.bots, ["Alpha"], command);
+  }
+});
+
+test("an approved computer still fails when the code of the request is not its own", async () => {
+  const w = world({ bots: [bot("Alpha"), bot("Beta")], granted: [grant("Alpha", 1)], server: { mismatchCode: "ZZZZ-ZZZZ" }, fleets: (w) => [w.managed([seat("Alpha", 1)])] });
+  const before = JSON.stringify(w.config());
+  const r = await w.connect();
+  assert.equal(r.code, 1, r.text);
+  assert.equal(JSON.stringify(w.config()), before);
+});

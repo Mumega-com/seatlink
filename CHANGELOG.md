@@ -13,6 +13,15 @@ newer seatlink is refused with a plain message instead of being misread.
 ## [Unreleased]
 
 ### What changes for you
+- **One line to install,** from the first release that carries `install.sh`:
+  `curl -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/install.sh | sh`. The script
+  is short; read it first if you like. It needs Node 22 and asks for no sudo. It installs one fixed
+  version and checks its SHA-256, updates an installation that is there already, leaves a git checkout
+  and a hand-made service alone, and starts `seatlink connect`. Where npm's global folder cannot be
+  written to, Seatlink goes to `~/.local/share/seatlink` with a link in `~/.local/bin`.
+- **An approved computer keeps going when mupot cannot be asked about new bots.** `seatlink connect`
+  and the plugin save what may already be woken and say that they could not ask.
+- **A bot switched off in the fleet seatlink manages is never named in a request for approval.**
 - **`seatlink connect` saves what you approved.** One bot that cannot be approved no longer stops the
   others: after you decide, connect saves the approved bots, names the ones left out and installs the
   service. On a new computer in a terminal it waits up to 30 minutes for you. A computer that is approved

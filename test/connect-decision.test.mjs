@@ -312,3 +312,50 @@ test("a seat switched off in a hand-made fleet does not hold its bot back", asyn
     ["Beta", "Scratch"],
   );
 });
+
+// The request for new bots fails for one reason or another. `status` is what mupot answers it with.
+const refusing = (status, body) => (f) => async (url, init) =>
+  String(url).endsWith("/approval-request") ? new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }) : f(url, init);
+
+test("an approved computer saves what it may wake when the request for new bots fails, and says it could not ask", async () => {
+  for (const [status, body, enrolled] of [[503, { error: "x" }, [ALPHA]], [404, { error: "not_available" }, [ALPHA]], [429, { error: "busy" }, []], [409, { error: "already_enrolled" }, []]]) {
+    const s = setup({ names: ["Alpha", "Beta"], enrolled, wrapFetch: refusing(status, body) });
+    assert.equal(await s.go(), 0, s.io.text());
+    assert.deepEqual(s.woken(), enrolled.map((g) => g.name), `${status}`);
+    assert.ok(installed(s.run));
+    assert.match(s.io.text(), /could not ask|does not accept add-bot/i);
+    assert.doesNotMatch(s.io.text(), /Approve the new bots/);
+  }
+});
+
+test("a computer that is not approved still fails when the request fails", async () => {
+  const s = setup({ wrapFetch: refusing(503, { error: "x" }) });
+  assert.equal(await s.go(), 1);
+  assert.equal(s.config(), null);
+});
+
+test("the first request of a new computer leaves out a bot switched off in the managed fleet, not one off in a hand-made fleet", async () => {
+  const off = (fleet) => [{ seat: "s", mupot_agent_id: "aaaaaaaa-0000-4000-8000-000000000009", bot_id: "bot-scratch", bot_name: "Scratch", enabled: false }];
+  for (const managed of [true, false]) {
+    const s = setup({ names: ["Alpha", "Scratch"] });
+    fs.mkdirSync(path.dirname(cfgFile(s.home)), { recursive: true });
+    fs.writeFileSync(cfgFile(s.home), JSON.stringify({ config_version: 1, serve: "headless", serve_lock: true, mupot_api_url: API, mupot_tenant: TENANT, fleets: [{ name: "f", host: "example-host", ...(managed ? { managed_by: MANAGED_BY } : {}), seats: off() }] }));
+    assert.equal(await s.go(), 1);
+    assert.deepEqual(s.srv.calls[0].body.bots.map((b) => b.name), managed ? ["Alpha"] : ["Alpha", "Scratch"], `managed ${managed}`);
+  }
+});
+
+test("the service's first request leaves a switched-off bot out too", async () => {
+  const s = setup({ names: ["Alpha", "Scratch"] });
+  createHostKeyFor(s);
+  const config = { mupot_api_url: API, mupot_tenant: TENANT, fleets: [
+    { name: "f", managed_by: MANAGED_BY, host: "example-host", host_key_file: keyFile(s.home), seats: [{ seat: "s", bot_id: "bot-scratch", enabled: false }] },
+  ] };
+  await resolveGrantedSeats({ config, host: "example-host", fetchImpl: s.srv.fetchImpl, listBots: async () => ({ ok: true, bots: ["Alpha", "Scratch"].map(bot) }) });
+  assert.deepEqual(s.srv.calls[0].body.bots.map((b) => b.name), ["Alpha"]);
+});
+
+function createHostKeyFor(s) {
+  fs.mkdirSync(path.dirname(keyFile(s.home)), { recursive: true });
+  createHostKey(keyFile(s.home));
+}
