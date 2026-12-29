@@ -167,7 +167,7 @@ test("approved but no bot granted yet: init says it waits for the admin to appro
   const io = makeTestIo(["", "", "y"]);
   assert.equal(await main(["init", "--no-service"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 0, io.text());
   // Served by the background service: it checks only until its first bots are approved.
-  assert.match(io.text(), /Waiting for your admin to approve your bots\.\n  The background service keeps checking and starts waking the bots approved by the time it first finds any\. For a bot approved after that, run seatlink init again \(or seatlink service restart\)\./);
+  assert.match(io.text(), /Waiting for your admin to approve your bots\.\n  The background service keeps checking and wakes each bot once it is approved, also a bot you add later: you do not have to run seatlink again for it\./);
   // Served by the Orca plugin: nothing looks bots up by itself, and init says so.
   const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
   delete cfg.serve;
@@ -175,7 +175,7 @@ test("approved but no bot granted yet: init says it waits for the admin to appro
   fs.writeFileSync(b.cfgFile, JSON.stringify(cfg), { mode: 0o600 });
   const io2 = makeTestIo(["", "", "y"]);
   assert.equal(await main(["init", "--no-service"], { io: io2, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 0, io2.text());
-  assert.match(io2.text(), /Waiting for your admin to approve your bots\.\n  In Orca plugin mode seatlink does not look up bots by itself: once your admin has approved them, run seatlink init again\./);
+  assert.match(io2.text(), /Waiting for your admin to approve your bots\.\n  In Orca plugin mode seatlink does not look up bots by itself: once your admin has approved them, run seatlink connect --plugin\./);
   assert.doesNotMatch(io2.text(), /keeps checking/, "plugin mode makes no promise it cannot keep");
   assert.deepEqual(JSON.parse(fs.readFileSync(b.cfgFile, "utf8")).fleets[0].seats, []);
 });
@@ -282,7 +282,7 @@ test("doctor: no host id in the config — finds it and checks grants as that ho
   io = makeTestIo();
   assert.equal(await main(["doctor"], { io, ...cliDeps(g.home, { fetchImpl: none.fetchImpl }) }), 1);
   assert.match(io.text(), new RegExp(`Waiting for mupot to approve this computer\\.[\\s\\S]*Send this code to your admin: ${g.x}`));
-  assert.match(io.text(), /The background service keeps checking and starts waking the bots approved by the time it first finds any\. For a bot approved after that, run seatlink init again/);
+  assert.match(io.text(), /The background service keeps checking and wakes each bot once it is approved, also a bot you add later/);
   assert.doesNotMatch(io.text(), /--host-id|host id/i);
 });
 
@@ -519,7 +519,7 @@ test("a bot a hand-made fleet already uses is never given a newly granted agent 
   assert.match(io.text(), /mupot lets this computer wake "Scout", but no Orca bot here has that name/);
 });
 
-test("doctor in Orca plugin mode says init must run again for bots approved later", async () => {
+test("doctor in Orca plugin mode says connect must run again for bots approved later", async () => {
   const b = guestHome();
   const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
   delete cfg.serve;
@@ -528,9 +528,9 @@ test("doctor in Orca plugin mode says init must run again for bots approved late
   const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, fallback: async () => json(200, []) });
   const io = makeTestIo();
   assert.equal(await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 1);
-  assert.match(io.text(), /In Orca plugin mode seatlink does not look up bots by itself: once your admin has approved them, run seatlink init again\./);
+  assert.match(io.text(), /In Orca plugin mode seatlink does not look up bots by itself: once your admin has approved them, run seatlink connect --plugin\./);
   srv.grant(GUEST_HOST, BOT_GRANT);
   const io2 = makeTestIo();
   assert.equal(await main(["doctor"], { io: io2, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 1);
-  assert.match(io2.text(), /Approved, and found by name: Juniper, but not in your config yet\.[\s\S]*Run seatlink init to save them: in Orca plugin mode/);
+  assert.match(io2.text(), /Approved, and found by name: Juniper, but not in your config yet\.[\s\S]*Run seatlink connect --plugin to save them: in Orca plugin mode/);
 });

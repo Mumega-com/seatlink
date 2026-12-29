@@ -1,12 +1,12 @@
-# mupot-seatlink for Orca (`mumega.mupot-seatlink` 0.2.6)
+# mupot-seatlink for Orca (`mumega.mupot-seatlink` 0.3.0)
 
 Wake an existing background Orca agent when Mupot mail arrives. The default is
 **Option B: harness OAuth for MCP, signed host channel for wake**. Seatlink never
 reads or stores the harness's OAuth access/refresh tokens. The agent's own MCP
 connector reads and handles its mail after Orca accepts the notice.
 
-> **New here?** Start with the [Get started guide](README.md): install with npm, set up with
-> `seatlink init`, check with `seatlink doctor`. This page is the deep reference: every config key
+> **New here?** Start with [Get started](README.md#get-started): one pasted line, then approve the
+> computer in your browser. A bot you add later needs no command. This page is the deep reference: every config key
 > and every guarantee. Since 0.2.0 the config is looked up as `ORCA_SEATLINK_CONFIG`, then
 > `fleets.json` next to this file (a git checkout; no longer committed, see
 > [`fleets.example.json`](fleets.example.json)), then `~/.config/orca-seatlink/fleets.json`.
@@ -26,7 +26,7 @@ A direct Option A client needs an upstream OAuth event endpoint first.
 
 ## Setting up a terminal seat by hand
 
-`seatlink init` sets up bot seats (the usual case). A seat that types into an Orca terminal instead
+`seatlink connect` and `seatlink init` set up bot seats (the usual case). A seat that types into an Orca terminal instead
 is set up by hand:
 
 1. In that terminal's harness, sign in to mupot as the seat's agent (the harness owns the
@@ -67,6 +67,12 @@ else the exact name or slug; ambiguous ones are asked about by name in `init`,
 never guessed). The runner adds those seats in memory to the `seatlink init`
 fleet only, and exits 76 to be restarted when newly approved bots appear while
 it waits (systemd `Restart=on-failure`, launchd `SuccessfulExit: false`).
+
+A later bot needs no command. The service looks at Orca's bot list every 5 minutes, without any
+request to mupot; a bot it has not seen and does not wake is put in an approval request (at most 16),
+whose link goes to the log. While a request is open the service asks `whoami` (after 1 min, doubling
+to every 10 min) and restarts once the bot is granted. The Orca plugin does none of this.
+
 ### `grant_reload`: new grants without a restart (off by default)
 
 Top-level `"grant_reload": true` in `fleets.json` changes the headless runner (`run-headless.mjs`,
@@ -116,11 +122,11 @@ add and drop to work; the explicit bot is the one new field:
 | `orca_bot_id` (string, `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`, optional) | each `granted[]` entry of `POST /api/fleet/events/whoami` | The Orca bot id (`orca bot list --json` `id`) on this computer that the grant binds the agent to. Set only from an explicit act: the bot this computer named for the agent in its signed approval request, shown to and approved by the person who approved the grant, or given by an admin on the grant tool. Never derived from a name, slug or runtime label. Absent when unknown: seatlink then serves the agent only through a seat in its own config. |
 | `stopped` (`[{agent_id, stopped_at, orca_bot_id?}]`, optional) | the `whoami` answer | As the connect-and-wake design §5.3 defines it: agents whose latest grant to this host a person revoked, with no live grant. |
 
-To carry the bot id from the computer, the approval request's `bots[]` would gain `orca_bot_id` in
-a new signed line format (a new domain tag; today's `seat-events-approval-request:v1` signs
-`name\tagent_id` only and mupot refuses unknown keys). Seatlink does not send it yet. Until mupot
+The computer sends the bot id in the approval request (`seat-events-approval-request:v2`, a line of
+`name\tagent_id\torca_bot_id` per bot); a mupot that refuses it is asked again in the v1 form, with
+`name\tagent_id` only. Until mupot
 returns `orca_bot_id`, `grant_reload` adds and drops only agents that have a seat in `fleets.json`
-(for example after `seatlink init`), and says which granted agents it cannot map.
+(for example after `seatlink connect`), and says which granted agents it cannot map.
 
 The host key is an Ed25519 private JWK, outside repositories, mode 0600. It is
 not an agent bearer and does not grant MCP/inbox-body access. Tickets last up

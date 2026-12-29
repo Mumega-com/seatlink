@@ -27,6 +27,9 @@ test("a global folder that cannot be written to: installed below ~/.local, with 
   assert.match(again.out, /is installed already/);
   assert.match(again.out, /in a terminal: seatlink connect/);
   assert.equal(c.installs().length, 1);
+  // npm does not know about this folder: what `uninstall` says to remove must be what is there.
+  const bye = await run(c, "", { cmd: `"${c.link}" uninstall` });
+  assert.match(bye.out, /To remove the program: rm -rf "\$HOME\/\.local\/share\/seatlink" "\$HOME\/\.local\/bin\/seatlink"/);
 });
 
 test("run twice with a writable global folder: one installation", async () => {

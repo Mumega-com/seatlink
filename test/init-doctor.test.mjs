@@ -298,11 +298,11 @@ test("doctor: an unregistered key gets the code to send (the exact admin call wi
   assert.match(io.text(), /not checked for updates: --offline/);
 });
 
-test("doctor: no config, or a config for another computer, says run seatlink init", async () => {
+test("doctor: no config, or a config for another computer, says run seatlink connect", async () => {
   const home = tmp();
   let io = makeTestIo();
   assert.equal(await main(["doctor", "--offline"], { io, ...deps(home) }), 1);
-  assert.match(io.text(), /no config yet[\s\S]*seatlink init/);
+  assert.match(io.text(), /no config yet[\s\S]*Run: seatlink connect/);
   const g = guest();
   io = makeTestIo();
   assert.equal(await main(["doctor", "--offline"], { io, ...deps(g.home, { hostName: "other-mac" }) }), 1);
