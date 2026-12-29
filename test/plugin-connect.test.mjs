@@ -770,3 +770,20 @@ test("main.mjs connect: an approved computer saves what it may wake when the req
   assert.match(notes.at(-1).body, /Could not ask mupot to approve: Beta/);
   await main.deactivate();
 });
+
+test("main.mjs connect: a seat that is not woken stays in the file when the request for it fails", async () => {
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [hostKeyX()]: HOST_ID }, allowAddBots: true });
+  srv.whoami.grant(HOST_ID, ALPHA_GRANT);
+  writeConfig(managedFile([ALPHA_SEAT, { ...ALPHA_SEAT, seat: "beta", mupot_agent_id: AGENT_BETA, bot_id: "bot-beta", bot_name: "Beta" }]));
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith("/approval-request")) return jsonResp(503, { error: "x" });
+    if (!String(url).endsWith("/api/fleet/events/ticket")) return srv.fetchImpl(url, init);
+    const { agents } = JSON.parse(init.body);
+    return jsonResp(200, { ok: true, ticket: "tk-test", agents: agents.filter((a) => a !== AGENT_BETA), refused: agents.filter((a) => a === AGENT_BETA).map((agent) => ({ agent, reason: "not_granted" })) });
+  };
+  const { commands, notes } = await activateWith({ run: fakeBotRun(AB), fetchImpl });
+  const res = await commands.connect({ url: API, tenant: TENANT });
+  assert.equal(res.saved, true, notes.at(-1).body);
+  assert.deepEqual(savedFleet().seats.map((s) => s.bot_id).sort(), ["bot-alpha", "bot-beta"]);
+  await main.deactivate();
+});

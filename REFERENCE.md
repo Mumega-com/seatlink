@@ -165,9 +165,13 @@ stopped) counts as a bot that is not woken yet. The service asks for it with tha
 the same limits as for a new bot, and `connect` does the same. When it is approved the service starts
 again and the seat that is there is used; the file is not rewritten. Not asked for: `grant_revoked`,
 `held_by_other_host`, a switched-off, paused or stopped bot, and a seat that only watches.
+`held_by_other_host` is left out only when mupot says so. mupot can also answer `not_granted` for a
+bot that was moved to another computer: then it is asked for once a day, and nothing is taken from the
+other computer.
 
 To stop waking one bot, press **End the wake** on its page in mupot. You can do that for a bot you
-allowed yourself; for others, an admin or the lead of the bot's team. To do it on this computer
+allowed yourself (on an older mupot, only an admin or the team's lead); for others, an admin or the
+lead of the bot's team. To do it on this computer
 instead, set `"enabled": false` on its seat in the managed fleet and run `seatlink service restart`.
 A bot the running service picked up by itself has no seat in the file yet: run `seatlink connect`
 first, which writes one.

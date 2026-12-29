@@ -3,19 +3,16 @@
 // then the cases where it must not ask.
 import test from "node:test";
 import assert from "node:assert/strict";
-import crypto from "node:crypto";
 import fs from "node:fs";
-import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
-import { approvalServer } from "./fixtures/approval-server.mjs";
 import { aid, bot, grant, seat, world } from "./fixtures/computer.mjs";
 import { createHostKey, publicKeyX } from "../lib/setup/hostkey.mjs";
+import { HOST_ID, mupot } from "./fixtures/hub.mjs";
 import { MANAGED_BY } from "../lib/grant-seats.mjs";
 import { planReload, watchGrantReload } from "../lib/grant-reload.mjs";
 
-const HOST_ID = "11111111-2222-4333-8444-555555555555";
 const AGENT = aid(1);
 const ROOT = path.join(import.meta.dirname, "..");
 const until = async (what, ms) => {
@@ -25,45 +22,6 @@ const until = async (what, ms) => {
   }
   return true;
 };
-
-async function mupot(x) {
-  const pot = approvalServer({ tenant: "mumega", publicOrigin: "https://mupot.mumega.com", allowAddBots: true });
-  pot.register(x, HOST_ID);
-  const hints = [];
-  const tickets = {};
-  const granted = new Set();
-  const asked = [];
-  const server = http.createServer(async (req, res) => {
-    let body = "";
-    for await (const c of req) body += c;
-    const u = new URL(req.url, "http://hub");
-    const json = (o) => { res.writeHead(200, { "content-type": "application/json" }); res.end(JSON.stringify(o)); };
-    if (u.pathname === "/admin/ticket") return json(tickets[u.searchParams.get("t")] ?? []);
-    if (u.pathname === "/admin/hints") return json(hints.filter((h) => h.seq > Number(u.searchParams.get("since"))));
-    if (u.pathname === "/pot/api/fleet/events/ticket") {
-      const { agents } = JSON.parse(body);
-      const ok = agents.filter((a) => granted.has(a));
-      const ticket = `tk-${crypto.randomUUID()}`;
-      tickets[ticket] = ok;
-      return json({ ticket, agents: ok, refused: agents.filter((a) => !granted.has(a)).map((agent) => ({ agent, reason: "not_granted" })) });
-    }
-    if (!u.pathname.startsWith("/pot/")) return void res.writeHead(404).end();
-    if (u.pathname.endsWith("approval-request")) asked.push(JSON.parse(body).bots);
-    const r = await pot.fetchImpl(`https://mupot.mumega.com${u.pathname.slice(4)}`, { method: req.method, headers: req.headers, body });
-    res.writeHead(r.status, { "content-type": "application/json" });
-    res.end(await r.text());
-  });
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  server.unref();
-  return {
-    url: `http://127.0.0.1:${server.address().port}`,
-    asked,
-    // Set up wake, Confirm, on the bot's page.
-    approve: () => { granted.add(AGENT); pot.whoami.grant(HOST_ID, { agent_id: AGENT, slug: "alpha", name: "Alpha", runtime: "claude-code", orca_bot_id: null }); },
-    sendMail: () => hints.push({ id: `m-${hints.length + 1}`, seq: hints.length + 1, agent: AGENT, kind: "message", from_agent: "someone", created_at: new Date().toISOString() }),
-    close: () => { server.closeAllConnections(); server.close(); },
-  };
-}
 
 test("a seat in the config without permission: asked for once, approved, woken by the next message, the file untouched", { skip: process.platform !== "linux" }, async (t) => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "seatlink-unwoken-"));
@@ -253,4 +211,88 @@ test("grant_reload: a seat refused while running is asked for with its agent, an
   assert.deepEqual(asked, [[{ name: "Alpha", agent_id: aid(1), orca_bot_id: "bot-alpha" }]]);
   const plan = planReload({ current: new Map([[aid(1), served.get(aid(1))]]), desired: new Map([[aid(1), seat("Alpha", 1)]]) });
   assert.deepEqual([plan.remove, plan.add.length], [[aid(1)], 1]);
+});
+
+// ---- a bot that is granted already ----
+
+const granted9 = [
+  ["with the bot's id", grant("Other", 9, { orca_bot_id: "bot-alpha" })],
+  ["by name", grant("Alpha", 9)],
+];
+for (const [how, g] of granted9) {
+  test(`a bot with a granted agent (${how}) is not asked for with the refused seat's agent`, async () => {
+    const w = world({ bots: [bot("Alpha"), bot("Beta")], granted: [grant("Beta", 2), g], fleets: (w) => [w.managed([seat("Alpha", 1), seat("Beta", 2)])] });
+    w.refusals = { [aid(1)]: "not_granted" };
+    await w.service({ hours: 2 });
+    assert.deepEqual(w.sent, []);
+  });
+
+  test(`connect: a bot with a granted agent (${how}) has one seat, and nothing is asked`, async () => {
+    const w = world({ bots: [bot("Alpha"), bot("Beta")], granted: [grant("Beta", 2), g], fleets: (w) => [w.managed([seat("Alpha", 1), seat("Beta", 2)])] });
+    w.refusals = { [aid(1)]: "not_granted" };
+    const r = await w.connect();
+    assert.equal(r.code, 0, r.text);
+    assert.deepEqual(w.woken().sort(), ["Alpha<-09", "Beta<-02"], r.text);
+    assert.deepEqual(w.sent, []);
+  });
+}
+
+// ---- grant_reload and a second computer identity ----
+
+test("grant_reload: a refused seat of another computer identity is not asked for with this computer's key", async () => {
+  const other = { name: "other", mode: "live", host_agent_id: "99999999-2222-4333-8444-555555555555", host_key_file: "/nonexistent/key", seats: [seat("Alpha", 1)] };
+  const fileConfig = { fleets: [{ name: "f", managed_by: MANAGED_BY, host: "h", mode: "live", host_agent_id: HOST_ID, host_key_file: "/nonexistent/own", seats: [] }, other] };
+  const served = new Map([[aid(1), { name: "alpha", fleet: "other", spec: seat("Alpha", 1), transport: "refused:not_granted" }]]);
+  const res = { state: "approved", bots: { ok: true, bots: [bot("Alpha")] }, granted: [], stopped: [] };
+  const asked = [];
+  const ac = new AbortController();
+  let passes = 0;
+  await watchGrantReload({
+    fileConfig, host: "h", resolve: async () => res, service: { servedAgents: () => served, reloadSeats: async () => ({ added: [], removed: [], skipped: [] }) },
+    log: () => {}, signal: ac.signal, askDoor: async (bots) => { asked.push(bots); return { ok: false, retry: false }; },
+    sleep: async () => { if (++passes > 3) ac.abort(); },
+  });
+  assert.deepEqual(asked, []);
+});
+
+// ---- connect takes nothing out because mupot could not be asked ----
+
+for (const [name, extra] of [
+  ["the request answers 503", { server: { errors: [{ status: 503, body: { error: "unavailable" } }] } }],
+  ["an older mupot, 404", { server: { doorOff: true } }],
+  ["the request answers 409", { server: { errors: [{ status: 409, body: { error: "already_enrolled" } }] } }],
+]) {
+  test(`connect keeps the refused seat when ${name}`, async () => {
+    const w = twoBots("not_granted", extra);
+    const r = await w.connect();
+    assert.equal(r.code, 0, r.text);
+    assert.deepEqual(w.woken().sort(), ["Alpha<-01", "Beta<-02"], r.text);
+  });
+}
+
+test("connect keeps a seat mupot does not list when the channel could not be asked", async () => {
+  const w = twoBots("not_granted");
+  w.ticketDown = true;
+  const r = await w.connect();
+  assert.equal(r.code, 0, r.text);
+  assert.deepEqual(w.woken().sort(), ["Alpha<-01", "Beta<-02"], r.text);
+});
+
+// ---- the five-minute look ----
+
+for (const [name, bots] of [["paused", [bot("Alpha", { paused: true }), bot("Beta")]], ["deleted", [bot("Beta")]]]) {
+  test(`a refused seat whose bot is ${name}: no look at mupot every five minutes`, async () => {
+    const { w } = await watch({ bots, hours: 3 });
+    assert.ok(w.who <= 2, `${w.who} looks`);
+  });
+}
+
+// ---- a channel that does not answer ----
+
+test("the channel never answers for a seat: new bots are asked for, after the usual time and not before", async () => {
+  const w = world({ bots: [bot("Alpha"), bot("Gamma")], granted: [grant("Alpha", 1)], fleets: (w) => [w.managed([seat("Alpha", 1)])] });
+  w.transports = () => new Map([[aid(1), "connecting"]]);
+  await w.service({ hours: 1 });
+  assert.deepEqual(w.asked.map((r) => r.bots), [["Gamma"]]);
+  assert.ok(w.asked[0].hour >= 0.016 && w.asked[0].hour < 0.05, `asked after ${w.asked[0].hour} h`);
 });

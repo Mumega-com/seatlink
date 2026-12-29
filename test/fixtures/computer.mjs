@@ -59,6 +59,7 @@ export function world({ bots, granted, stopped = [], fleets, extra = {}, server 
     }
     // `refusals`: agent id → the reason mupot's ticket gives for not serving it to this computer.
     if (u.endsWith("/ticket")) {
+      if (w.ticketDown) return new Response(JSON.stringify({ error: "unavailable" }), { status: 503, headers: { "content-type": "application/json" } });
       const { agents } = JSON.parse(init.body);
       const refused = agents.filter((a) => w.refusals[a]).map((a) => ({ agent: a, reason: w.refusals[a] }));
       return new Response(JSON.stringify({ ok: true, ticket: "t", agents: agents.filter((a) => !w.refusals[a]), refused }), { status: 200, headers: { "content-type": "application/json" } });
@@ -114,8 +115,8 @@ export function world({ bots, granted, stopped = [], fleets, extra = {}, server 
       res.current = current;
       const ac = new AbortController();
       let changed = null;
-      // What the running service's channel says of each agent it was refused.
-      const transports = () => new Map(Object.entries(w.refusals).map(([agent, why]) => [agent, `refused:${why}`]));
+      // What the running service's channel says of each agent it was refused, or `w.transports`.
+      const transports = w.transports ?? (() => new Map(Object.entries(w.refusals).map(([agent, why]) => [agent, `refused:${why}`])));
       await watchGrants({ ...deps, current, transports, signal: ac.signal, now: () => clock.t, log: (l) => res.logs.push(l), onChange: async (r) => { changed = r; res.restarts.push({ hour: +((clock.t - clock.start) / HOUR).toFixed(2), added: r.added, listed: r.botsListed }); },
         sleep: async (ms) => { clock.t += ms; res.sleeps++; await tick((clock.t - clock.start) / HOUR, w, ms); if (clock.t >= end || clock.t >= nextBoot) ac.abort(); } });
       if (changed) { clock.t += 30_000; continue; }

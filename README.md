@@ -57,8 +57,8 @@ It prints the commands that stop the background service and the command that rem
 Run them. In mupot, end the waking of your own bots on the bots' pages, and ask an admin to remove this computer's key.
 
 To stop waking **one bot** only, open the bot's page in mupot and press **End the wake**. You can do
-that for a bot you allowed yourself; for others, an admin or the lead of the bot's team. It works for
-every bot, also one you added later.
+that for a bot you allowed yourself (on an older mupot, only an admin or the team's lead); for others,
+an admin or the lead of the bot's team. It works for every bot, also one you added later.
 
 If your terminal says `seatlink: not found`, the install line told you what to add to your shell's
 start-up file. Until then, type `~/.local/bin/seatlink`.
@@ -101,7 +101,7 @@ repository's maintainers and GitHub. `seatlink update --file ./mupot-seatlink-X.
 Everything is signed with this computer's key.
 
 - **To ask for approval:** this computer's name, and the names and Orca ids of bots on it that are
-  not woken yet. Paused bots (unless every bot is paused), bots switched off in your config and bots
+  not woken yet (with the agent id, for a bot your config already names an agent for). Paused bots (unless every bot is paused), bots switched off in your config and bots
   it knows you stopped are left out. At most 16 in one request. Before the computer is approved, these are the bots it is set up
   for, or all of them.
 - **When:** when you run `seatlink connect`, `seatlink init` or `seatlink doctor`, and **later by
@@ -170,9 +170,10 @@ calls. Seatlink then finds your host by itself. If such a mupot later cannot tak
 bot, your admin grants it and you run `seatlink connect` once.
 
 The link you approve yourself works for 24 hours, and the background service makes a new one when it
-runs out. You can approve your computer for bots that are yours; for other people's bots, send them
-or an admin of their team the link. It holds nothing secret. Seatlink shows a link only on your mupot's own
-address.
+runs out. You can approve your computer for bots that are yours. On a computer that is not approved
+yet, for other people's bots, send them or an admin of their team the link. On a computer that is
+approved already, only its owner can open the link: the owner of the other bot uses the bot's page.
+The link holds nothing secret. Seatlink shows a link only on your mupot's own address.
 
 ## The Orca plugin instead of the background service
 

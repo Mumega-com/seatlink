@@ -31,9 +31,9 @@ What can behave differently on a computer that works today:
   only watches, and the fleet seatlink manages may now get a seat for the same bot or agent.
 - **Of two seats with one name, or for one agent, the one that wakes is kept**, in either order in the
   file. Of two that both wake, the later keeps the name, as before, and the log names the other.
-- **The background service asks mupot for new bots by itself.** It sends the names and Orca ids of bots
-  that are not woken yet, so requests you did not make by hand appear in mupot. To keep a bot from
-  being woken, press "End the wake" on its page in mupot (if you allowed it yourself; otherwise an admin or the bot's team lead), set `"enabled": false` on its seat in the
+- **The background service asks mupot for new bots by itself.** It sends the names, Orca ids and agent
+  ids of bots that are not woken yet, so requests you did not make by hand appear in mupot. To keep a bot from
+  being woken, press "End the wake" on its page in mupot (if you allowed it yourself; on an older mupot, only an admin or the team's lead; otherwise an admin or the bot's team lead), set `"enabled": false` on its seat in the
   fleet seatlink manages, or pause it in Orca.
 - **The service restarts itself (exit 76) for newly approved bots**, not only for the first. A service
   you set up by hand has to restart on a non-zero exit, or it stops waking at that moment. `update`

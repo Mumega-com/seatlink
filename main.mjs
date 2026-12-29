@@ -364,7 +364,7 @@ export default async function activate(ctx, overrides = null) {
       fleetName,
       service: false,
       // A seat that is being asked for stays in the file: the approval is for it.
-      disabledSeats: [...disabledSeats, ...(prep.approval?.ok ? seatsRefused(freshOld, { host: prep.host, lookup: prep.lookup, refusals: prep.refusals }, "not_granted").filter((s) => freshPrev?.seats?.includes(s)) : [])],
+      disabledSeats: [...disabledSeats, ...seatsRefused(freshOld, { host: prep.host, lookup: prep.lookup, refusals: prep.refusals }, "not_granted", "unknown").filter((s) => freshPrev?.seats?.includes(s))],
       stopped: stoppedSeats(freshOld, { host: prep.host, granted: prep.lookup.granted, stopped: prep.lookup.stopped }),
     });
     delete nextConfig.serve;
