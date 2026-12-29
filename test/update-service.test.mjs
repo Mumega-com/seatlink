@@ -754,3 +754,14 @@ test("a first installation without orca anywhere writes no service", { skip: pro
   assert.match(r.todo, /inside Orca/);
   assert.equal(fs.existsSync(unitOf(home)), false);
 });
+
+test("the copy is made also when the new text is the old one: it is there whenever the file was written anew", async () => {
+  const home = linuxHome();
+  changedUnit(home, (t) => t);
+  await again(home);
+  const same = fs.readFileSync(unitOf(home), "utf8");
+  fs.rmSync(COPY(unitOf(home)), { force: true });
+  const r = await again(home);
+  assert.equal(r.unit, same);
+  assert.equal(fs.readFileSync(COPY(unitOf(home)), "utf8"), same);
+});
