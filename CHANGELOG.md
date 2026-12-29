@@ -15,8 +15,10 @@ newer seatlink is refused with a plain message instead of being misread.
 ### What changes for you
 - **`seatlink connect` saves what you approved.** One bot that cannot be approved no longer stops the
   others: after you decide, connect saves the approved bots, names the ones left out and installs the
-  service. In a terminal it waits up to 30 minutes for you. If your computer was approved before and no
-  answer comes, it keeps what it may already wake. A request that has run out is asked again after a day.
+  service. On a new computer in a terminal it waits up to 30 minutes for you. A computer that is approved
+  already does not wait: connect saves, shows the link for the new bots, and the background service
+  picks your approval up. The plugin's "Connect this computer" saves what was approved too. A bot you
+  left out is asked for again by itself, within a day. A switched-off seat is not asked for.
 - **Seatlink confirms a wake test for Orca bots and mail seats.** mupot's "Test wake" button sends a
   test message; once seatlink has passed its notice on to an Orca bot (or a mail seat) whose chat was
   idle, it sends a signed confirmation (`POST /api/fleet/events/wake-receipt`). Only Orca bots, and mail

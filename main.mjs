@@ -24,11 +24,12 @@ import os from "node:os";
 import path from "node:path";
 import { createSeatlink } from "./lib/service.mjs";
 import { buildConfig, listBots, slug } from "./lib/setup/init.mjs";
-import { checkPluginModeBlockers, handbackGuidance, openVerifiedUrl, preparePairing, recheckConfigBeforeSave, resolveManagedFleetSeats } from "./lib/setup/connect.mjs";
+import { approveHereLine, checkPluginModeBlockers, handbackGuidance, openVerifiedUrl, preparePairing, recheckConfigBeforeSave, resolveManagedFleetSeats } from "./lib/setup/connect.mjs";
 import { runCommand } from "./lib/setup/version.mjs";
 import { makeOrca, resolveOrcaCli } from "./lib/orca.mjs";
 import { SIBLING_CONFIG, writeConfigFile } from "./lib/config-file.mjs";
 import { handbackEnabled } from "./lib/host-identity.mjs";
+import { hasManagedFleet } from "./lib/grant-watch.mjs";
 import { LOG_FILE, STATE_DIR, appendLine, loadConfig, thisHost } from "./lib/state.mjs";
 import { inspectServeLock, makeServeLock, guardServe, serveMode, serveLockEnabled } from "./lib/serve-lock.mjs";
 
@@ -248,14 +249,23 @@ export default async function activate(ctx, overrides = null) {
 
     const headlessOwned = Boolean(prep.old && serveMode(prep.old) === "launchd");
 
-    if (prep.approval?.ok) {
-      const nextStep = headlessOwned
-        ? "Approval is pending. Once approved in your browser, the background service handles serving."
-        : 'Approval is pending. After tapping Approve in your browser, run "Mupot Seatlink: Connect this computer" again to save your bots and start serving.';
+    const openApproval = async () => {
+      const openFn = overrides?.openBrowser ?? ((url) => openVerifiedUrl(url, { platform: pairDeps.platform, run: pairDeps.run }));
+      return safeOpts.noOpen === true ? { ok: false } : openFn(prep.approval.url);
+    };
+    // An approved computer in plugin mode saves what it may wake now, and names the rest below.
+    const enrolled = prep.lookup.ok && Array.isArray(prep.lookup.granted);
+    if (prep.approval?.ok && (headlessOwned || !enrolled)) {
+      // The background service only follows the fleet seatlink manages (lib/grant-watch.mjs).
+      const followed = headlessOwned && hasManagedFleet(prep.old, prep.host);
+      let nextStep = 'Approval is pending. After tapping Approve in your browser, run "Mupot Seatlink: Connect this computer" again to save your bots and start serving.';
+      if (headlessOwned && !followed) nextStep = "The background service does not follow approvals with this config: after approving, run `seatlink connect` in a terminal.";
+      else if (followed && enrolled) nextStep = approveHereLine(prep.pendingBots.map((b) => b.name));
+      else if (followed) nextStep = "Approval is pending. Once approved in your browser, the background service handles serving.";
+      else if (prep.lookup.ok) nextStep = "This mupot does not say which bots this computer may wake, so nothing was saved.";
       const body = `Open this link to approve ${prep.host}:\nCode: ${prep.approval.code}\n${prep.approval.url}\n${nextStep}`;
       await notify(body);
-      const openFn = overrides?.openBrowser ?? ((url) => openVerifiedUrl(url, { platform: pairDeps.platform, run: pairDeps.run }));
-      const opened = safeOpts.noOpen === true ? { ok: false } : await openFn(prep.approval.url);
+      const opened = await openApproval();
       return {
         ok: true,
         status: "pending",
@@ -365,11 +375,17 @@ export default async function activate(ctx, overrides = null) {
       : anyOff
         ? handbackGuidance(prep.api)
         : "Task handback: on.";
-    const body = `${prep.host} is connected and serving ${bots.length} bot${bots.length === 1 ? "" : "s"}${bots.length ? ` (${bots.map((b) => b.name).join(", ")})` : ""}. Code: ${prep.localCode}\n${hbLine}${prep.addBotsNote ? `\n${prep.addBotsNote}` : ""}`;
+    const notApproved = prep.approval?.ok ? prep.pendingBots.map((b) => b.name) : [];
+    const restLine = notApproved.length
+      ? `\nNot approved yet: ${notApproved.join(", ")}. Approve at ${prep.approval.url} (Code: ${prep.approval.code}), then run "Mupot Seatlink: Connect this computer" again.`
+      : "";
+    const body = `${prep.host} is connected and serving ${bots.length} bot${bots.length === 1 ? "" : "s"}${bots.length ? ` (${bots.map((b) => b.name).join(", ")})` : ""}. Code: ${prep.localCode}${restLine}\n${hbLine}${prep.addBotsNote ? `\n${prep.addBotsNote}` : ""}`;
     await notify(body);
+    const opened = notApproved.length ? await openApproval() : null;
     return {
       ok: true,
       status: "approved",
+      ...(opened ? { notApproved, url: prep.approval.url, requestId: prep.approval.requestId, openedBrowser: opened.ok === true } : {}),
       mode: "plugin",
       saved: true,
       serving: true,
