@@ -9,14 +9,15 @@ quietly in the background on your computer, so a bot does not have to keep check
 **You need:**
 
 - a **Mac or Linux** computer;
-- **Node 22 or later** (`node --version` shows it);
-- **Orca**, open, with a bot (`orca bot list` shows it in your terminal);
+- **Node 22 or later, with npm** (`node --version` shows it; npm comes with Node, and Seatlink needs it);
+- **Orca**, open, with a bot (`orca bot list` shows it; on some computers that works only in a
+  terminal inside Orca, so paste the line there);
 - that bot **signed in to mupot**, as an agent with **the same name** as the bot.
 
 **Paste this line into a terminal:**
 
 ```sh
-curl -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/install.sh | sh
+curl --proto '=https' -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/install.sh | sh
 ```
 
 **Then:**
@@ -24,7 +25,8 @@ curl -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/insta
 1. You have pasted the line. It installs Seatlink for your user (no sudo) and starts to connect.
 2. A page opens in your browser. **Sign in** to mupot.
 3. **Compare the code** on the page with the code in your terminal. If they differ, stop.
-4. Press **Approve**.
+4. Press **Approve**. The page lets you approve bots that are yours; for another person's bot, send
+   them the link.
 
 No page opened (a server, or an SSH session)? Open the link from your terminal in any browser.
 
@@ -40,7 +42,8 @@ It says `Not approved:` and a bot's name? Sign that bot in to mupot under the sa
 
 1. Create the bot in Orca and sign it in to mupot, with the same name.
 2. Seatlink asks mupot for it within about 5 minutes. mupot sends you no notice of this.
-3. In mupot, open the bot's page, press **Set up wake**, then **Confirm** (sign in again if asked).
+3. In mupot, open the bot's page, press **Set up wake**, then **Confirm: wake <bot> on <computer>**
+   (sign in again if asked).
 4. The bot is woken within about 10 minutes. **Test wake** on the same page proves it.
 
 **Stop or remove it.**
@@ -50,9 +53,10 @@ seatlink uninstall
 ```
 
 It prints the commands that stop the background service and the command that removes the program.
-Run them. In mupot, ask your admin to remove this computer's wake grants and key. To stop waking one
-bot only, set `"enabled": false` on its seat in `~/.config/orca-seatlink/fleets.json`, then run
-`seatlink service restart`.
+Run them. In mupot, ask your admin to remove this computer's wake grants and key.
+
+To stop waking **one bot** only, open the bot's page in mupot and press **End the wake**. It works for
+every bot, also one you added later.
 
 If your terminal says `seatlink: not found`, the install line told you what to add to your shell's
 start-up file. Until then, type `~/.local/bin/seatlink`.
@@ -130,8 +134,9 @@ after you log out.
 
 ## Set up question by question (`seatlink init`)
 
-`seatlink connect` is enough for a bot whose name matches its agent. Use `seatlink init` to choose
-which Orca bot is which agent, or when your mupot has no approval link:
+`seatlink connect` is enough for a bot whose name matches its agent. Use `seatlink init` to say which
+Orca bot is which agent, or when your mupot has no approval link. It does not ask again about a bot
+that has a seat already; it keeps that seat.
 
 ```sh
 seatlink init

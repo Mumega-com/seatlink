@@ -158,6 +158,11 @@ host name. `stopped_seats` (`[{agent_id, bot_id, bot_name}]`) on the fleet holds
 agent was stopped in mupot, so that the same bot is not asked for again; an entry goes when mupot
 grants the agent again.
 
+To stop waking one bot, press **End the wake** on its page in mupot. To do it on this computer
+instead, set `"enabled": false` on its seat in the managed fleet and run `seatlink service restart`.
+A bot the running service picked up by itself has no seat in the file yet: run `seatlink connect`
+first, which writes one.
+
 ## Event and seat mapping
 
 The fleet config maps `mupot_agent_id` to a named seat. `node bin/fleet.mjs up` creates
