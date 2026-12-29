@@ -375,7 +375,8 @@ test("the service waits quietly for the admin, then asks to restart once a bot i
   assert.deepEqual(changed.added, ["Juniper"]);
   assert.notEqual(servedKey(changed.config, "testbox"), servedKey(current.config, "testbox"));
   assert.equal(RESTART_CODE, 76);
-  assert.ok(logs.length <= 1, "no line per try");
+  // Two facts, each said once: why there is no link for the bots here, and the bot that was found.
+  assert.ok(logs.length <= 2, "no line per try");
   // Already serving its bot: continuous discovery polls locally every 5m with zero network calls while unchanged.
   const served = await resolveGrantedSeats(deps);
   const callsBefore = srv.calls.length;
@@ -502,9 +503,9 @@ test("a bot a hand-made fleet already uses is never given a newly granted agent 
   const out = withGrantedSeats(config, { host: "testbox", hostAgentId: GUEST_HOST, granted: [scoutAgent, BOT_GRANT], bots: [OTHER_BOT, ORCA_BOT] });
   assert.deepEqual(out.config.fleets[1].seats.map((s) => [s.bot_id, s.mupot_agent_id]), [[ORCA_BOT.id, BOT_AGENT]]);
   assert.deepEqual(out.unmatched.map((a) => a.agent_id), [scoutAgent.agent_id]);
-  // A disabled hand-made seat does not hold its bot.
+  // A bot a person switched off is not woken by another seat either.
   const off = { ...config, fleets: [{ ...hand, seats: [{ ...hand.seats[0], enabled: false }] }, ...cfg.fleets] };
-  assert.deepEqual(withGrantedSeats(off, { host: "testbox", hostAgentId: GUEST_HOST, granted: [scoutAgent], bots: [OTHER_BOT] }).added, ["Scout"]);
+  assert.deepEqual(withGrantedSeats(off, { host: "testbox", hostAgentId: GUEST_HOST, granted: [scoutAgent], bots: [OTHER_BOT] }).added, []);
   // init: the same, and an agent the hand-made fleet already wakes is left to it (no failure).
   fs.writeFileSync(b.cfgFile, JSON.stringify(config), { mode: 0o600 });
   const handAgent = { agent_id: hand.seats[0].mupot_agent_id, slug: "scout", name: "Scout", runtime: "" };

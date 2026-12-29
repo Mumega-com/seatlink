@@ -25,10 +25,12 @@ import path from "node:path";
 import { createSeatlink } from "./lib/service.mjs";
 import { buildConfig, listBots, slug } from "./lib/setup/init.mjs";
 import { approveHereLine, checkPluginModeBlockers, handbackGuidance, openVerifiedUrl, preparePairing, recheckConfigBeforeSave, resolveManagedFleetSeats } from "./lib/setup/connect.mjs";
+import { serviceStatus } from "./lib/setup/service-install.mjs";
 import { runCommand } from "./lib/setup/version.mjs";
 import { makeOrca, resolveOrcaCli } from "./lib/orca.mjs";
 import { SIBLING_CONFIG, writeConfigFile } from "./lib/config-file.mjs";
 import { handbackEnabled } from "./lib/host-identity.mjs";
+import { MANAGED_BY, adoptRenamed, keptAsItWas, stoppedSeats } from "./lib/grant-seats.mjs";
 import { hasManagedFleet } from "./lib/grant-watch.mjs";
 import { LOG_FILE, STATE_DIR, appendLine, loadConfig, thisHost } from "./lib/state.mjs";
 import { inspectServeLock, makeServeLock, guardServe, serveMode, serveLockEnabled } from "./lib/serve-lock.mjs";
@@ -260,7 +262,10 @@ export default async function activate(ctx, overrides = null) {
       const followed = headlessOwned && hasManagedFleet(prep.old, prep.host);
       let nextStep = 'Approval is pending. After tapping Approve in your browser, run "Mupot Seatlink: Connect this computer" again to save your bots and start serving.';
       if (headlessOwned && !followed) nextStep = "The background service does not follow approvals with this config: after approving, run `seatlink connect` in a terminal.";
-      else if (followed && enrolled) nextStep = approveHereLine(prep.pendingBots.map((b) => b.name));
+      else if (followed && enrolled) {
+        const st = await (pairDeps.serviceStatus ?? serviceStatus)(pairDeps);
+        nextStep = approveHereLine({ pickedUp: st.running === true && prep.old.grant_reload !== true });
+      }
       else if (followed) nextStep = "Approval is pending. Once approved in your browser, the background service handles serving.";
       else if (prep.lookup.ok) nextStep = "This mupot does not say which bots this computer may wake, so nothing was saved.";
       const body = `Open this link to approve ${prep.host}:\nCode: ${prep.approval.code}\n${prep.approval.url}\n${nextStep}`;
@@ -328,13 +333,14 @@ export default async function activate(ctx, overrides = null) {
       await notify(body);
       return { ok: false, reason: fresh.code, saved: false, serving: false, what: fresh.what, todo: fresh.todo };
     }
-    const freshOld = fresh.config;
-    const freshPrev = fresh.prev;
+    const freshOld = adoptRenamed(fresh.config, { host: prep.host, hostAgentId: prep.lookup.hostAgentId });
+    const freshPrev = (freshOld?.fleets ?? []).find((f) => f.managed_by === MANAGED_BY && (!f.host || f.host === prep.host)) ?? null;
 
-    const { bots, disabledSeats, byAgentId } = resolveManagedFleetSeats({
+    const { bots, disabledSeats, byAgentId, unclear } = resolveManagedFleetSeats({
       oldConfig: freshOld,
       host: prep.host,
       granted: prep.lookup.granted,
+      stopped: prep.lookup.stopped,
       listedBots: prep.listed.bots,
     });
     const fleetName = freshPrev?.name ?? `seatlink-${slug(prep.host)}`;
@@ -349,6 +355,7 @@ export default async function activate(ctx, overrides = null) {
       fleetName,
       service: false,
       disabledSeats,
+      stopped: stoppedSeats(freshOld, { host: prep.host, granted: prep.lookup.granted, stopped: prep.lookup.stopped }),
     });
     delete nextConfig.serve;
     nextConfig.serve_lock = true;
@@ -371,14 +378,18 @@ export default async function activate(ctx, overrides = null) {
 
     const anyOff = bots.some((b) => !handbackEnabled(byAgentId.get(b.agent_id)));
     const hbLine = bots.length === 0
-      ? (disabledSeats.length > 0 ? `${disabledSeats.length} seat(s) remain locally disabled.` : "No active bots granted yet.")
+      ? (disabledSeats.length > 0 ? `${disabledSeats.length} seat(s) remain locally disabled.`
+        : prep.lookup.granted?.length ? "No bot is woken yet: nothing mupot grants matches one bot here. Run `seatlink doctor`." : "No active bots granted yet.")
       : anyOff
         ? handbackGuidance(prep.api)
         : "Task handback: on.";
     const notApproved = prep.approval?.ok ? prep.pendingBots.map((b) => b.name) : [];
-    const restLine = notApproved.length
-      ? `\nNot approved yet: ${notApproved.join(", ")}. Approve at ${prep.approval.url} (Code: ${prep.approval.code}), then run "Mupot Seatlink: Connect this computer" again.`
-      : "";
+    // One request holds 16 bots: only those are named beside its link.
+    const inRequest = prep.approval?.sent?.botIds?.length ? prep.pendingBots.filter((b) => prep.approval.sent.botIds.includes(b.id)).map((b) => b.name) : notApproved;
+    const more = notApproved.length - inRequest.length;
+    const restLine = (notApproved.length
+      ? `\nNot approved yet: ${inRequest.join(", ")}. Approve at ${prep.approval.url} (Code: ${prep.approval.code}), then run "Mupot Seatlink: Connect this computer" again.${more > 0 ? ` ${more} more ${more === 1 ? "bot is" : "bots are"} not in this request; the next run asks for ${more === 1 ? "it" : "them"}.` : ""}`
+      : "") + unclear.map((k) => `\n${keptAsItWas(k.name)}`).join("");
     const body = `${prep.host} is connected and serving ${bots.length} bot${bots.length === 1 ? "" : "s"}${bots.length ? ` (${bots.map((b) => b.name).join(", ")})` : ""}. Code: ${prep.localCode}${restLine}\n${hbLine}${prep.addBotsNote ? `\n${prep.addBotsNote}` : ""}`;
     await notify(body);
     const opened = notApproved.length ? await openApproval() : null;

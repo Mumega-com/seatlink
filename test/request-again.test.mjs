@@ -88,17 +88,18 @@ test("a request that arrives already run out is not asked again for 24 hours", a
   onceADay(await watch({ hours: 30, server: { expiresInSec: -60 } }), 2);
 });
 
-test("an approved computer with no bot asks for the bots it started with once a request's life has passed", async () => {
+test("an approved computer with no bot asks for the bots it started with at once, and again when the request has run out", async () => {
   const asked = await watch({ names: ["Scratch"], grants: [], hours: 30 });
-  assert.equal(asked.length, 1, JSON.stringify(asked));
-  assert.ok(asked[0].hour >= 24 && asked[0].hour < 25);
+  assert.equal(asked.length, 2, JSON.stringify(asked));
+  assert.ok(asked[0].hour < 1);
+  assert.ok(asked[1].hour >= 24 && asked[1].hour < 25);
 });
 
 test("while waiting for the first bot, a second new bot keeps the first one in the one open request", async () => {
   const asked = await watch({ names: ["Old"], grants: [], hours: 3, tick: (hour, w) => {
     w.bots = [bot("Old"), ...(hour >= 0.5 ? [bot("Beta")] : []), ...(hour >= 1 ? [bot("Gamma")] : [])];
   } });
-  assert.deepEqual(asked.map((a) => a.bots), [["Beta"], ["Beta", "Gamma"]]);
+  assert.deepEqual(asked.map((a) => a.bots), [["Old"], ["Beta", "Old"], ["Beta", "Gamma", "Old"]]);
 });
 
 test("more than 16 bots: after a request runs out, the ones never asked go first", async () => {

@@ -76,9 +76,10 @@ exactly as in 0.2.6. Hand-made fleets and the Orca plugin are never changed by i
 - **What it reads.** The same signed `whoami` the service already asks at start: no new request, no
   new permission, nothing written to mupot. It asks again for the life of the service (after 1 min,
   doubling to every 10 min; back to 1 min after a change). The only other request is the existing
-  approval door, for local Orca bots that no seat serves and that mupot neither granted nor stopped,
-  asked once per change of that set (connect-and-wake design §5.2), and again when the request has
-  run out. Today's mupot answers an approved
+  approval door, for local Orca bots that no seat serves and that mupot neither granted nor stopped
+  (and that are not paused or switched off), asked once per change of that set (connect-and-wake
+  design §5.2) but not while a link already made is still open, and again when the request has run
+  out. Today's mupot answers an approved
   computer's door with `409 already_enrolled`; the log then names the bots and says to ask an admin.
 - **Which bot: explicit only.** An agent is served only when it maps to one Orca bot explicitly:
   1. a seat of the `seatlink init` fleet in `fleets.json` (`mupot_agent_id` + `bot_id`), which wins; or
@@ -132,6 +133,17 @@ off that session's MCP access; **the separate host wake grant must also be
 revoked to stop hints**. A grant refusal never falls back to bearer auth.
 `native_wake: none` in a harness boot response is not rewritten by this plugin;
 Orca/channel receipts prove the external wake path separately.
+
+## The fleet `seatlink init` manages
+
+`seatlink connect`, `seatlink init` and the plugin's "Connect this computer" write one fleet, marked
+`"managed_by": "seatlink init"`. Running them again keeps a seat that is on while mupot still grants
+its agent and its bot is still in Orca, also when the match is no longer clear. Fleets of other hosts
+are not touched, and keys set by hand on the managed fleet stay. A fleet with this computer's
+`host_agent_id` under another host name is taken as this computer's when no managed fleet has its
+host name. `stopped_seats` (`[{agent_id, bot_id, bot_name}]`) on the fleet holds the seats whose
+agent was stopped in mupot, so that the same bot is not asked for again; an entry goes when mupot
+grants the agent again.
 
 ## Event and seat mapping
 

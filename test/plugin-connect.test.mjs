@@ -678,12 +678,12 @@ test("main.mjs connect: beside the background service, promises a pickup only wh
   srv.whoami.grant(HOST_ID, ALPHA_GRANT);
   const managed = [{ name: "f", managed_by: "seatlink init", host: "example-host", host_key_file: path.join(home, ".config/orca-seatlink/host-key.jwk"), seats: [] }];
   for (const [fleets, expected, never] of [
-    [managed, /Approve Beta here\. From then on Seatlink wakes it; you do not have to run this again\./, /seatlink connect/],
+    [managed, /Approve the new bots here \(each needs an agent of the same name in mupot\)\. From then on Seatlink wakes them; you do not have to run this again\./, /seatlink connect/],
     [[], /run `seatlink connect` in a terminal/, /do not have to run|handles serving/],
   ]) {
     writeConfig({ serve: "headless", fleets });
     const before = fs.readFileSync(configFile, "utf8");
-    const { commands, notes } = await activateWith({ run: fakeBotRun(AB), fetchImpl: srv.fetchImpl, openBrowser: async () => ({ ok: true }) });
+    const { commands, notes } = await activateWith({ run: fakeBotRun(AB), fetchImpl: srv.fetchImpl, openBrowser: async () => ({ ok: true }), serviceStatus: async () => ({ installed: true, owned: true, running: true }) });
     const res = await commands.connect();
     assert.equal(res.saved, false);
     assert.ok(notes.at(-1).body.includes(res.url));
@@ -708,5 +708,51 @@ test("main.mjs connect: an older mupot with no grant list saves nothing and says
   assert.equal(res.saved, false);
   assert.match(notes.at(-1).body, /does not say which bots this computer may wake, so nothing was saved/);
   assert.doesNotMatch(notes.at(-1).body, /save your bots/);
+  await main.deactivate();
+});
+
+const managedFile = (seats) => ({ serve: undefined, fleets: [{ name: "f", managed_by: "seatlink init", host: "example-host", host_agent_id: HOST_ID, host_key_file: path.join(home, ".config/orca-seatlink/host-key.jwk"), mode: "live", transport: "channel", auth_mode: "oauth-harness", seats }] });
+const ALPHA_SEAT = { seat: "alpha", harness: "claude", mupot_agent_id: AGENT_ALPHA, delivery_kind: "bot", bot_id: "bot-alpha", bot_name: "Alpha", bot_mail_type: "handoff", inbox_mode: "attached", enabled: true };
+const savedFleet = () => JSON.parse(fs.readFileSync(configFile, "utf8")).fleets[0];
+
+test("main.mjs connect: names a seat it keeps without a clear match, and a stopped bot is remembered", async () => {
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [hostKeyX()]: HOST_ID }, allowAddBots: true });
+  srv.whoami.grant(HOST_ID, { ...ALPHA_GRANT, orca_bot_id: "bot-gone" });
+  writeConfig(managedFile([ALPHA_SEAT, { ...ALPHA_SEAT, seat: "beta", mupot_agent_id: AGENT_BETA, bot_id: "bot-beta", bot_name: "Beta" }]));
+  const fetchImpl = async (url, init) => {
+    const res = await ticketing(srv)(url, init);
+    if (!String(url).endsWith("/whoami")) return res;
+    return jsonResp(res.status, { ...(await res.json()), stopped: [{ agent_id: AGENT_BETA, stopped_at: "2026-01-01T00:00:00Z", orca_bot_id: null }] });
+  };
+  const { commands, notes } = await activateWith({ run: fakeBotRun(AB), fetchImpl, openBrowser: async () => ({ ok: true }) });
+  const res = await commands.connect({ url: API, tenant: TENANT });
+  assert.equal(res.saved, true, notes.at(-1).body);
+  assert.match(notes.at(-1).body, /Kept Alpha as it was: what mupot grants does not point to it clearly\./);
+  assert.deepEqual(savedFleet().seats.map((s) => s.bot_id), ["bot-alpha"]);
+  assert.deepEqual(savedFleet().stopped_seats?.map((s) => s.bot_id), ["bot-beta"]);
+  await main.deactivate();
+});
+
+test("main.mjs connect: beside its link only the 16 bots of the request are named, the others counted", async () => {
+  const many = Array.from({ length: 19 }, (_, i) => ({ id: `bot-n${i}`, name: `New${String(i).padStart(2, "0")}`, agent: "claude", paused: false }));
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [hostKeyX()]: HOST_ID }, allowAddBots: true });
+  srv.whoami.grant(HOST_ID, ALPHA_GRANT);
+  writeConfig(managedFile([ALPHA_SEAT]));
+  const { commands, notes } = await activateWith({ run: fakeBotRun([AB[0], ...many]), fetchImpl: ticketing(srv), openBrowser: async () => ({ ok: true }) });
+  await commands.connect({ url: API, tenant: TENANT });
+  const line = notes.at(-1).body.split("\n").find((l) => l.startsWith("Not approved yet:"));
+  assert.equal(line.split(". Approve at")[0].split(", ").length, 16, line);
+  assert.match(line, /3 more bots are not in this request; the next run asks for them\./);
+  await main.deactivate();
+});
+
+test("main.mjs connect: with the service installed but not running, no pickup is promised", async () => {
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [hostKeyX()]: HOST_ID }, allowAddBots: true });
+  srv.whoami.grant(HOST_ID, ALPHA_GRANT);
+  writeConfig({ ...managedFile([]), serve: "headless" });
+  const { commands, notes } = await activateWith({ run: fakeBotRun(AB), fetchImpl: srv.fetchImpl, openBrowser: async () => ({ ok: true }), serviceStatus: async () => ({ installed: true, owned: true, running: false }) });
+  await commands.connect();
+  assert.match(notes.at(-1).body, /Run `seatlink doctor` afterwards/);
+  assert.doesNotMatch(notes.at(-1).body, /do not have to run this again/);
   await main.deactivate();
 });

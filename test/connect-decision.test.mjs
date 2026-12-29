@@ -95,7 +95,7 @@ test("a new computer with one bot that cannot be approved saves the approved one
   assert.equal(await s.go(), 0, s.io.text());
   assert.deepEqual(s.woken(), ["Alpha"]);
   assert.ok(installed(s.run));
-  assert.ok(s.io.out.includes("  · Not approved: Scratch. Seatlink wakes the others. When Scratch has an agent of the same name in mupot, Seatlink asks for it again by itself, within a day."), s.io.text());
+  assert.ok(s.io.out.includes("  · Not approved: Scratch. When Scratch has an agent of the same name in mupot, run `seatlink connect` again."), s.io.text());
   assert.equal(s.state.polls, 2, "the answer, then one more look");
 });
 
@@ -199,7 +199,7 @@ test("a new computer approved with no bot: the config is written and the service
   assert.deepEqual(s.woken(), []);
   assert.equal(s.config().fleets[0].host_agent_id, HOST_ID);
   assert.ok(installed(s.run));
-  assert.match(s.io.text(), /Not approved: Alpha, Scratch\. Seatlink wakes no bot yet\. When they have agents of the same names in mupot, Seatlink asks for them again by itself, within a day\./);
+  assert.match(s.io.text(), /Not approved: Alpha, Scratch\. Seatlink wakes no bot yet\. When they have agents of the same names in mupot, run `seatlink connect` again\./);
   const service = createSeatlink({ config: s.config(), orca: {}, log: () => {} });
   await service.start();
   await service.stop();
@@ -239,7 +239,7 @@ test("--json names the bots that were not approved and keeps its shape", async (
 test("--plugin says to run connect again, since nothing asks by itself there", async () => {
   const s = setup({ args: ["--plugin"], answer: (n, p) => { if (n === 1) { p.approveComputer(); p.grant(ALPHA); } } });
   assert.equal(await s.go(), 0, s.io.text());
-  assert.match(s.io.text(), /Not approved: Scratch\. Seatlink wakes the others\. When Scratch has an agent of the same name in mupot, run `seatlink connect --plugin` again\./);
+  assert.match(s.io.text(), /Not approved: Scratch\. When Scratch has an agent of the same name in mupot, run `seatlink connect --plugin` again\./);
   assert.doesNotMatch(s.io.text(), /by itself/);
 });
 
@@ -250,7 +250,7 @@ test("an approved computer does not wait: it saves, installs and shows link, cod
   assert.deepEqual(s.woken(), ["Alpha"]);
   assert.ok(installed(s.run));
   const out = s.io.out;
-  const i = out.indexOf("  Approve Beta here. From then on Seatlink wakes it; you do not have to run this again.");
+  const i = out.indexOf("  Approve the new bots here (each needs an agent of the same name in mupot). From then on Seatlink wakes them; you do not have to run this again.");
   assert.ok(i > out.findIndex((l) => /Saved /.test(l)), s.io.text());
   assert.match(out[i - 1], /^  https:\/\/pot\.example\/computers\/approve\/creq_[0-9a-f]{32}$/);
   assert.match(out[i - 2], /^  Code: [0-9A-Z]{4}-[0-9A-Z]{4}$/);
@@ -293,8 +293,8 @@ for (const [title, enrolled] of [["one bot", [ALPHA]], ["no bot", []]]) {
     assert.ok(changed?.added.includes("Beta"), logs.join("\n"));
     assert.equal(first, 1);
     const url = s.io.text().match(/https:\/\/pot\.example\/computers\/approve\/creq_[0-9a-f]{32}/)[0];
-    // With a bot approved before, the service asks too and gets the same open request back.
-    assert.equal(requests.length, enrolled.length ? 1 : 0);
+    // The service asks too, at its start, and gets the same open request back.
+    assert.equal(requests.length, 1);
     for (const r of requests) assert.deepEqual([r.url, r.created], [url, false]);
   });
 }
