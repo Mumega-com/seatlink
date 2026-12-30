@@ -296,3 +296,21 @@ test("the channel never answers for a seat: new bots are asked for, after the us
   assert.deepEqual(w.asked.map((r) => r.bots), [["Gamma"]]);
   assert.ok(w.asked[0].hour >= 0.016 && w.asked[0].hour < 0.05, `asked after ${w.asked[0].hour} h`);
 });
+
+// ---- one round that fails ----
+
+// `transports` is read by every new step of the loop; it throws on the nth read, once.
+for (const nth of [1, 2, 3, 4, 6]) {
+  test(`the grant watch goes on after a round that fails (read ${nth})`, async () => {
+    const w = world({ bots: [bot("Alpha"), bot("Beta"), bot("Gamma")], granted: [grant("Beta", 2)], fleets: (w) => [w.managed([seat("Alpha", 1), seat("Beta", 2)])] });
+    let reads = 0;
+    w.transports = () => {
+      if (++reads === nth) throw new Error("made to fail\nsecond line");
+      return new Map([[aid(1), "refused:not_granted"], [aid(2), "open"]]);
+    };
+    const res = await w.service({ hours: 3, tick: (hour) => { if (hour >= 1 && w.granted.length === 1) w.granted.push(grant("Alpha", 1)); } });
+    assert.deepEqual(res.logs.filter((l) => /round failed/.test(l)), ["bot lookup: this round failed (made to fail); trying again"]);
+    assert.ok(w.asked.some((r) => r.bots.includes("Alpha")), "never asked");
+    assert.equal(res.restarts.length, 1);
+  });
+}
