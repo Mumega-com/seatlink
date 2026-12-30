@@ -42,10 +42,10 @@ It says `Not approved:` and a bot's name? Sign that bot in to mupot under the sa
 **One more bot.** You type nothing on the computer.
 
 1. Create the bot in Orca and sign it in to mupot, with the same name.
-2. Seatlink asks mupot for it within about 5 minutes. mupot sends you no notice of this.
+2. Seatlink asks mupot for it within about 4 minutes. mupot sends you no notice of this.
 3. In mupot, open the bot's page, press **Set up wake**, then **Confirm: wake \<bot> on \<computer>**
    (sign in again if asked).
-4. The bot is woken within about 10 minutes. **Test wake** on the same page proves it.
+4. The bot is woken within about 5 minutes. **Test wake** on the same page proves it.
 
 **Stop or remove it.**
 
@@ -105,9 +105,11 @@ Everything is signed with this computer's key.
   it knows you stopped are left out. At most 16 in one request. Before the computer is approved, these are the bots it is set up
   for, or all of them.
 - **When:** when you run `seatlink connect`, `seatlink init` or `seatlink doctor`, and **later by
-  the background service, by itself**: when it finds a new bot (it looks every 5 minutes, on your
+  the background service, by itself**: when it finds a new bot (it looks every 4 minutes, on your
   computer), and again when a request has run out (24 hours). If Orca is not running, nothing is
   sent.
+- **While a bot on this computer is not woken** (and is not paused or switched off), the service also
+  asks mupot every 4 minutes which agents this computer may wake. That question names no bot.
 - **To hear about mail:** this computer's id, the ids of the agents it serves, and Seatlink's
   version. mupot answers with "agent X has new mail". Seatlink is not sent the text.
 

@@ -497,3 +497,13 @@ test("doctor: a pending stream in the first half minute is a start, not a fault;
     }
   }
 });
+
+test("doctor: a bot ended and allowed again is said to start by itself, with no restart asked for", async () => {
+  const { home, state } = guest();
+  fs.writeFileSync(path.join(state, "service-status.json"), JSON.stringify({ at: new Date().toISOString(), seats: [{ seat: "helper", transport: "open" }, { seat: "scout", transport: "refused:revoked:grant_revoked" }] }));
+  const fetchImpl = async (url) => (String(url).endsWith("/api/fleet/events/ticket") ? new Response(JSON.stringify({ ticket: "t", agents: [A, B], refused: [] }), { status: 200, headers: { "content-type": "application/json" } }) : new Response("[]", { status: 200, headers: { "content-type": "application/json" } }));
+  const io = makeTestIo();
+  await main(["doctor"], { io, ...deps(home, { run: svcRun(), fetchImpl }) });
+  assert.match(io.text(), /Bot "Scout"[\s\S]*Stream: allowed in mupot again; the background service starts it within five minutes\./);
+  assert.doesNotMatch(io.text(), /seatlink service restart/);
+});

@@ -70,10 +70,13 @@ never guessed). The runner adds those seats in memory to the `seatlink init`
 fleet only, and exits 76 to be restarted when newly approved bots appear while
 it waits (systemd `Restart=on-failure`, launchd `SuccessfulExit: false`).
 
-A later bot needs no command. The service looks at Orca's bot list every 5 minutes, without any
-request to mupot; a bot it has not seen and does not wake is put in an approval request (at most 16),
-whose link goes to the log. While a request is open the service asks `whoami` (after 1 min, doubling
-to every 10 min) and restarts once the bot is granted. The Orca plugin does none of this.
+A later bot needs no command. The service looks at Orca's bot list every 4 minutes. While a bot there
+is not woken (and is not paused or switched off) it asks `whoami` once per look, so a bot allowed on
+its page starts within 5 minutes; with every bot woken it sends mupot nothing. A bot it has not seen
+and mupot does not allow is put in an approval request (at most 16), whose link goes to the log. While
+a request is open `whoami` is asked after 1, 2 and 4 min, then every 4 min. The service restarts to
+start a newly allowed bot, also one that was ended and allowed again. The Orca plugin does none of
+this.
 
 ### `grant_reload`: new grants without a restart (off by default)
 

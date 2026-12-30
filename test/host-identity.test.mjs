@@ -378,7 +378,7 @@ test("the service waits quietly for the admin, then asks to restart once a bot i
   assert.equal(RESTART_CODE, 76);
   // Two facts, each said once: why there is no link for the bots here, and the bot that was found.
   assert.ok(logs.length <= 2, "no line per try");
-  // Already serving its bot: continuous discovery polls locally every 5m with zero network calls while unchanged.
+  // Already serving its bot: continuous discovery looks at Orca every 5m. Other bots here are not woken, so each look asks whoami once.
   const served = await resolveGrantedSeats(deps);
   const callsBefore = srv.calls.length;
   let polls = 0;
@@ -393,7 +393,7 @@ test("the service waits quietly for the admin, then asks to restart once a bot i
     sleep: async () => { if (++polls >= 3) ac.abort(); },
     onChange: async () => { changes++; },
   });
-  assert.equal(srv.calls.length, callsBefore, "zero network calls while local bots are unchanged");
+  assert.equal(srv.calls.length, callsBefore + 2, "bots here are not woken: one whoami per look, two looks");
   assert.equal(changes, 0);
   // A hand-made config (no init fleet) is never looked up.
   const hand = await resolveGrantedSeats({ ...deps, config: { ...config, fleets: [{ ...config.fleets[0], managed_by: undefined }] } });
@@ -566,3 +566,22 @@ for (const headless of [true, false]) {
     if (headless) assert.doesNotMatch(`${byName}${byId}${none}`, /--plugin/);
   });
 }
+
+test("doctor: a bot allowed in mupot a moment ago is said to start within five minutes", async () => {
+  const b = guestHome({ hostId: GUEST_HOST, seats: true });
+  const scout = { agent_id: "44444444-5555-4666-8777-888888888888", slug: "scout", name: OTHER_BOT.name, runtime: "" };
+  const doctor = async (granted, { serve = "headless" } = {}) => {
+    const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
+    cfg.serve = serve;
+    if (!serve) delete cfg.serve;
+    fs.writeFileSync(b.cfgFile, JSON.stringify(cfg), { mode: 0o600 });
+    const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, grants: { [GUEST_HOST]: granted }, fallback: async (url, init) => (String(url).includes("/ticket") ? json(200, { ticket: "t", agents: JSON.parse(init.body).agents, refused: [] }) : json(200, [])) });
+    const io = makeTestIo();
+    await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) });
+    return io.text();
+  };
+  const allowed = await doctor([BOT_GRANT, scout]);
+  assert.match(allowed, /"Scout" is allowed in mupot and not woken yet: the background service starts it within five minutes/);
+  assert.doesNotMatch(await doctor([BOT_GRANT]), /allowed in mupot and not/);
+  assert.match(await doctor([BOT_GRANT, scout], { serve: null }), /"Scout" is allowed in mupot and not woken yet\.[\s\S]*Run seatlink connect --plugin\./);
+});

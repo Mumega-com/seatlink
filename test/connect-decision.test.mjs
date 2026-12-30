@@ -679,3 +679,25 @@ for (const seconds of [1, 8]) {
     assert.ok(runner.written.filter((at) => at < 30_000).length === 2, `written at ${runner.written}`);
   });
 }
+
+// Allowed on its page, which names no Orca bot: before `connect` runs, or between its look and its request.
+for (const when of ["before connect runs", "while connect asks"]) {
+  test(`a bot allowed on its page ${when} ends "ready"`, async () => {
+    const onPage = { agent_id: AGENT_BETA, slug: "beta", name: "Beta", runtime: "claude" };
+    let s;
+    let asked = 0;
+    s = setup({
+      names: ["Alpha", "Beta"], enrolled: when === "before connect runs" ? [ALPHA, onPage] : [ALPHA], seats: [ALPHA_SEAT],
+      wrapFetch: (fetchImpl) => withTickets(async (url, init) => {
+        if (!String(url).endsWith("/approval-request")) return fetchImpl(url, init);
+        asked++;
+        s.person.grant(onPage);
+        return new Response(JSON.stringify({ error: "no_bots_to_add" }), { status: 409, headers: { "content-type": "application/json" } });
+      }),
+    });
+    assert.equal(await s.go(), 0, s.io.text());
+    assert.ok(s.io.out.includes("  ✓ Beta: ready, mail wakes it from now on"), s.io.text());
+    assert.doesNotMatch(s.io.text(), /will not take a request/);
+    assert.equal(asked, when === "before connect runs" ? 0 : 1);
+  });
+}

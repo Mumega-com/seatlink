@@ -347,7 +347,7 @@ test("F10: before a run-out request is made again, a grant found restarts and a 
   for (const found of [true, false]) {
     const w = world({ bots: [bot("Alpha"), bot("Scratch")], granted: [grant("Alpha", 1)], server: v1, fleets: (w) => [w.managed([seat("Alpha", 1)])] });
     const s = await w.service({ hours: 30, maxRestarts: 1, tick: (h, w, ms) => {
-      if (h < 24 || ms < 5 * 60_000 || w.armed) return;
+      if (h < 24 || ms < 4 * 60_000 || w.armed) return;
       w.armed = true;
       if (found) w.granted.push(grant("Scratch", 2));
       else w.whoamiAnswer = () => new Response("{}", { status: 503, headers: { "content-type": "application/json" } });
