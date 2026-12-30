@@ -220,7 +220,7 @@ function startServing(granted, grantDeps) {
       transports: () => new Map([...service.seats.values()].map((s) => [s.agent, s.transport])),
       onChange: async (res) => {
         if (fenced()) return;
-        log(`mupot approved ${res.added.length ? res.added.join(", ") : "new bots"}: restarting to wake them`);
+        log(res.why ?? `mupot approved ${res.added.length ? res.added.join(", ") : "new bots"}: restarting to wake them`);
         stopping = true;
         await service?.stop();
         process.exit(RESTART_CODE); // the systemd unit and the LaunchAgent restart a non-zero exit

@@ -471,7 +471,7 @@ test("a bot's wake for targeted mail only is unchanged: no Home line", async () 
 });
 
 test("a held notice is dropped when the permission ends", async () => {
-  for (const ending of ["refused:revoked:grant_revoked", "refused:grant_revoked", "refused:not_granted"]) {
+  for (const ending of ["refused:revoked:grant_revoked", "refused:grant_revoked", "refused:not_granted", "refused:paused", "refused:agent_inactive"]) {
     const r = rig();
     await r.hints(hint(1));
     await r.hints(hint(2)); // inside the minute: held back
@@ -482,13 +482,15 @@ test("a held notice is dropped when the permission ends", async () => {
     assert.equal(r.cursors[AGENT], 1, "the cursor does not move: the mail stays unread in mupot");
     assert.ok(r.logs.some((l) => /notice held back for 1 message\(s\) is dropped/.test(l)), r.logs.join("\n"));
   }
-  // A closed stream is not an end: the held notice goes out.
-  const r = rig();
-  await r.hints(hint(1));
-  await r.hints(hint(2));
-  r.seat.setTransport("closed");
-  await r.advance(DEFAULT_BOT_DEBOUNCE_MS);
-  assert.equal(r.sends.length, 2);
+  // A closed, moved or retried stream is not an end, and neither is another refusal: the notice goes out.
+  for (const state of ["closed", "closed:ticket_http_503", "retry:x", "refused:superseded:x", "refused:authorization_error", "refused:host_key_refused"]) {
+    const r = rig();
+    await r.hints(hint(1));
+    await r.hints(hint(2));
+    r.seat.setTransport(state);
+    await r.advance(DEFAULT_BOT_DEBOUNCE_MS);
+    assert.equal(r.sends.length, 2, state);
+  }
 });
 
 test("a permission that ends while the chat is looked at stops that notice", async () => {

@@ -268,7 +268,8 @@ test("doctor: per bot — Orca, sign-in, granted, stream, last wake — and each
   const code = await main(["doctor"], { io, ...deps(home, { run: svcRun(), fetchImpl }) });
   const out = io.text();
   assert.equal(code, 1, out);
-  assert.equal(seen.length, 1, "one signed ticket request per host identity");
+  assert.equal(seen.length, 2, "one signed ticket request per host identity, and whoami once since a bot was turned away");
+  assert.match(seen[1].url, /\/whoami$/);
   assert.equal(seen[0].url, "https://mupot.test/api/fleet/events/ticket");
   assert.equal(seen[0].redirect, "manual");
   assert.equal(seen[0].headers.Authorization, undefined, "no bearer is ever sent");

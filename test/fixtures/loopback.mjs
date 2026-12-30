@@ -17,8 +17,10 @@ if (refuse) {
   syncBuiltinESMExports();
 }
 
-// Timers of a second and more run this many times faster.
+// Timers of a second and more run this many times faster, and so does the age of the process.
 if (Number(fast) > 1) {
+  const uptime = process.uptime.bind(process);
+  process.uptime = () => uptime() * Number(fast);
   for (const k of ["setTimeout", "setInterval"]) {
     const real = globalThis[k];
     globalThis[k] = (f, ms, ...a) => real(f, ms >= 1000 ? Math.max(20, ms / Number(fast)) : ms, ...a);

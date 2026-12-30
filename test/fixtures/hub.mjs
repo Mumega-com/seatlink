@@ -9,8 +9,8 @@ export const HOST_ID = "11111111-2222-4333-8444-555555555555";
 const AGENT = aid(1);
 
 // `granted`: allowed from the start. `ticketMs`: how long the ticket door takes. `ticketNo`: the
-// channel refuses these for good, whatever whoami lists.
-export async function mupot(x, { granted: already = [], ticketMs = 0, ticketNo = [] } = {}) {
+// channel refuses these for good, whatever whoami lists. `ticketNoOnce`: refused at the first ticket only.
+export async function mupot(x, { granted: already = [], ticketMs = 0, ticketNo = [], ticketNoOnce = [] } = {}) {
   const pot = approvalServer({ tenant: "mumega", publicOrigin: "https://mupot.mumega.com", allowAddBots: true });
   pot.register(x, HOST_ID);
   const hints = [];
@@ -30,7 +30,8 @@ export async function mupot(x, { granted: already = [], ticketMs = 0, ticketNo =
     if (u.pathname === "/pot/api/fleet/events/ticket") {
       const { agents } = JSON.parse(body);
       await new Promise((r) => setTimeout(r, ticketMs));
-      const ok = agents.filter((a) => granted.has(a) && !ticketNo.includes(a));
+      const once = new Set(ticketNoOnce.splice(0));
+      const ok = agents.filter((a) => granted.has(a) && !ticketNo.includes(a) && !once.has(a));
       const ticket = `tk-${crypto.randomUUID()}`;
       tickets[ticket] = ok;
       return json({ ticket, agents: ok, refused: agents.filter((a) => !ok.includes(a)).map((agent) => ({ agent, reason: "not_granted" })) });

@@ -60,7 +60,7 @@ optional since 0.2.2: without it, seatlink asks mupot which host agent holds its
 key (`POST /api/fleet/events/whoami`, signed
 `seat-events-whoami:v1 \n tenant \n x \n ts \n nonce`; mupot#2582) on service
 start (in memory; waits as `waiting:approval`, asking again after 1 min,
-doubling to every 10 min, until an admin registers the key), on `doctor`, and on
+doubling to every 4 min, until an admin registers the key), on `doctor`, and on
 `init` (which saves it). A configured `host_agent_id` is used as is.
 The same answer lists the agents the host is granted (`granted`: agent id, slug,
 name, runtime label). `init` and the headless runner map each to a local Orca bot
@@ -75,8 +75,10 @@ is not woken (and is not paused or switched off) it asks `whoami` once per look,
 its page starts within 5 minutes; with every bot woken it sends mupot nothing. A bot it has not seen
 and mupot does not allow is put in an approval request (at most 16), whose link goes to the log. While
 a request is open `whoami` is asked after 1, 2 and 4 min, then every 4 min. The service restarts to
-start a newly allowed bot, also one that was ended and allowed again. The Orca plugin does none of
-this.
+start a newly allowed bot, also one that was ended and allowed again. A seat the channel turned away
+although `whoami` lists its agent at two looks in a row is tried again the same way, by a restart, once
+the service has run for 60 minutes: at most one such restart an hour, with one log line. The Orca plugin
+does none of this.
 
 ### `grant_reload`: new grants without a restart (off by default)
 

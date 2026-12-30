@@ -109,7 +109,8 @@ What can behave differently on a computer that works today:
 - **A fleet that only watches holds nothing also at the start with `grant_reload`.**
 - **New bots are found while the service runs.** It looks at Orca's list every 4 minutes, on your
   computer. While a bot there is not woken it asks mupot once per look which agents it may wake, so a
-  bot allowed on its page starts within five minutes, whatever came first. When a bot's permission
+  bot allowed on its page starts within five minutes, whatever came first. A bot mupot lists but whose
+  stream was turned away is tried again within the hour, by a restart. When a bot's permission
   ends, a notice still held back for it is dropped. A request that ran out is made again, by the
   service only (not by the plugin: run connect again). With more than 16 bots and none approved it makes
   one request, not one a minute.
