@@ -791,6 +791,8 @@ test("connect with > 16 unapproved bots (17 bots): waits only for the sent 16-bo
               handback: false,
             });
           }
+          // What the service writes once it has started.
+          fs.writeFileSync(path.join(home, "state", "service-status.json"), JSON.stringify({ version: "x", at: new Date().toISOString(), seats: seventeenBots.slice(0, 16).map((b) => ({ seat: b.name.toLowerCase(), transport: "open" })) }));
         }
       },
     }),

@@ -5,6 +5,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
+import { makeHealthWriter } from "../lib/health.mjs";
 import { main as cliMain } from "../lib/setup/cli.mjs";
 import { makeTestIo } from "../lib/setup/io.mjs";
 import { createHostKey, publicKeyX } from "../lib/setup/hostkey.mjs";
@@ -30,7 +32,7 @@ const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), "seatlink-decision-"));
 const cfgFile = (home) => path.join(home, ".config/orca-seatlink/fleets.json");
 const keyFile = (home) => path.join(home, ".config/orca-seatlink/host-key.jwk");
 
-function fakeRun(bots) {
+function fakeRun(bots, onStart = () => {}) {
   let installed = false;
   const calls = [];
   const ok = (stdout = "") => ({ ok: true, code: 0, stdout, stderr: "" });
@@ -40,7 +42,10 @@ function fakeRun(bots) {
     if (args[0] === "bot") return ok(JSON.stringify({ ok: true, result: { bots } }));
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
     if (cmd === "systemctl") {
-      if (args.includes("enable") || args.includes("restart")) installed = true;
+      if (args.includes("enable") || args.includes("restart")) {
+        installed = true;
+        onStart();
+      }
       if (args.includes("LoadState")) return ok(installed ? "loaded\n" : "not-found\n");
       if (args.includes("is-active")) return installed ? ok("active\n") : { ok: false, code: 3, stdout: "inactive\n", stderr: "" };
       if (args.includes("is-enabled")) return installed ? ok("enabled\n") : { ok: false, code: 1, stdout: "disabled\n", stderr: "" };
@@ -54,7 +59,7 @@ function fakeRun(bots) {
 
 // A computer with `names` as its Orca bots. `enrolled`: the grants it already has (undefined: it is
 // new). `answer(poll, person)` runs before each poll: the person's (or mupot's) doing.
-function setup({ names = ["Alpha", "Scratch"], enrolled, answer = () => {}, interactive = false, args = [], seats, wrapFetch, deps: over = {} } = {}) {
+function setup({ names = ["Alpha", "Scratch"], enrolled, answer = () => {}, interactive = false, args = [], seats, wrapFetch, service = "open", onStart, deps: over = {} } = {}) {
   const home = tmp();
   const srv = approvalServer({ tenant: TENANT, publicOrigin: API, allowAddBots: true });
   let x = null;
@@ -76,7 +81,13 @@ function setup({ names = ["Alpha", "Scratch"], enrolled, answer = () => {}, inte
   io.interactive = interactive;
   const clock = { start: Date.now(), t: Date.now() };
   const state = { polls: 0 };
-  const run = fakeRun(names.map(bot));
+  // The service's own report, as it writes it once started: every seat of the file, in `service`.
+  const report = (transport, more = {}) => {
+    fs.mkdirSync(path.join(home, "state"), { recursive: true });
+    const seats = (JSON.parse(fs.readFileSync(cfgFile(home), "utf8")).fleets ?? []).flatMap((f) => f.seats ?? []).map((s) => ({ seat: s.seat, transport }));
+    fs.writeFileSync(path.join(home, "state", "service-status.json"), JSON.stringify({ version: "x", at: new Date(clock.t).toISOString(), seats, ...more }));
+  };
+  const run = fakeRun(names.map(bot), onStart ?? (() => service && report(service)));
   const go = () => cliMain(["connect", "--url", API, "--tenant", TENANT, "--no-open", ...args], {
     io, home, env: { HOME: home }, siblingConfig: "/nonexistent/seatlink-decision/fleets.json", platform: "linux", uid: process.getuid(),
     hostName: "example-host", orcaCli: "/usr/bin/orca", node: "/usr/bin/node", nodeVersion: "v22.14.0", pluginDir: path.join(import.meta.dirname, ".."),
@@ -86,7 +97,7 @@ function setup({ names = ["Alpha", "Scratch"], enrolled, answer = () => {}, inte
   });
   const config = () => (fs.existsSync(cfgFile(home)) ? JSON.parse(fs.readFileSync(cfgFile(home), "utf8")) : null);
   const woken = () => config().fleets[0].seats.filter((s) => s.enabled !== false).map((s) => s.bot_name);
-  return { home, io, run, go, config, woken, state, clock, srv };
+  return { home, io, run, go, config, woken, state, clock, srv, report, person };
 }
 
 const installed = (run) => run.calls.some((c) => c.includes("systemctl --user enable mupot-seatlink.service"));
@@ -384,13 +395,13 @@ test("connect ends with one plain line per bot and then what to do now", async (
   assert.equal(s.io.out.filter((l) => /^ *Code: /.test(l)).length, 1, "the code once");
   assert.doesNotMatch(s.io.text(), /legacy name match|ticket ok|stream |handback|<company>/i);
   const log = fs.readFileSync(path.join(s.home, "state", "seatlink.log"), "utf8");
-  assert.match(log, /connect: Alpha: orca_bot_id bot-alpha, ticket ok, stream starting, handback off/);
+  assert.match(log, /connect: Alpha: orca_bot_id bot-alpha, ticket ok, stream open, handback off/);
 });
 
 test("--verbose shows how each bot was matched and reached", async () => {
   const s = setup({ names: ["Alpha"], args: ["--verbose"], wrapFetch: withTickets, answer: (n, p) => { if (n === 1) { p.approveComputer(); p.grant(ALPHA); } } });
   assert.equal(await s.go(), 0, s.io.text());
-  assert.match(s.io.text(), /Alpha: orca_bot_id bot-alpha, ticket ok, stream starting/);
+  assert.match(s.io.text(), /Alpha: orca_bot_id bot-alpha, ticket ok, stream open/);
   assert.equal(s.io.out.at(-1), "Done. The page you approved shows whether Alpha wakes.");
 });
 
@@ -495,7 +506,7 @@ for (const opens of [true, false]) {
   test(`connect --verify waits for the stream, ${opens ? "until it is open" : "half a minute at most"}`, async () => {
     let waited = 0;
     let s;
-    s = setup({ names: ["Alpha"], enrolled: [ALPHA], seats: [ALPHA_SEAT], wrapFetch: withTickets, args: ["--verify"], deps: {
+    s = setup({ names: ["Alpha"], enrolled: [ALPHA], seats: [ALPHA_SEAT], wrapFetch: withTickets, args: ["--verify"], service: null, deps: {
       sleep: async (ms) => {
         s.clock.t += ms;
         waited += ms;
@@ -561,3 +572,110 @@ test("without orca, connect says to run it in a terminal inside Orca", async () 
   assert.equal(await s.go(), 1, s.io.text());
   assert.match(s.io.text(), /`orca` command was not found.*\n.*in a terminal inside Orca/);
 });
+
+// ---- "ready" only when the service's own report says the stream is open ----
+
+const STARTS = "Alpha: approved; it starts in a moment. `seatlink doctor` shows when it is ready.";
+const FAILED = (state) => `Alpha: not ready, the stream to mupot failed (${state}). \`seatlink doctor\` says why and what to do.`;
+for (const [what, service, opensAt, line, ready] of [
+  ["open", "open", null, "Alpha: ready, mail wakes it from now on", true],
+  ["starting, then open", "connecting", 3_000, "Alpha: ready, mail wakes it from now on", true],
+  ["starting for ever", "connecting", null, STARTS, false],
+  ["closed and trying again", "closed", null, STARTS, false],
+  ["a weld failure", "weld:http_500", null, FAILED("weld:http_500"), false],
+  ["refused", "refused:not_granted", null, FAILED("refused:not_granted"), false],
+  ["taken away", "removed", null, FAILED("removed"), false],
+]) {
+  for (const json of [false, true]) {
+    test(`connect${json ? " --json" : ""}, the stream is ${what}`, async () => {
+      let waited = 0;
+      let s;
+      s = setup({ names: ["Alpha"], enrolled: [ALPHA], seats: [ALPHA_SEAT], wrapFetch: withTickets, service, args: json ? ["--json"] : [], deps: {
+        sleep: async (ms) => {
+          s.clock.t += ms;
+          waited += ms;
+          if (opensAt && waited >= opensAt) s.report("open");
+        },
+      } });
+      assert.equal(await s.go(), 0, s.io.text());
+      if (json) assert.equal(JSON.parse(s.io.out.at(-1)).bots[0].ready, ready, s.io.text());
+      else assert.ok(s.io.out.includes(`  ${ready ? "✓" : "·"} ${line}`), s.io.text());
+      if (!json) assert.equal(s.io.out.some((l) => l.startsWith("Almost done.")), line === STARTS, s.io.text());
+      if (line === STARTS) assert.ok(waited >= 9_000 && waited <= 10_000, `waited ${waited}`);
+      else assert.equal(waited, opensAt ?? 0);
+    });
+  }
+}
+
+test("connect does not take the report of the service from before for this one", async () => {
+  let s;
+  s = setup({ names: ["Alpha"], enrolled: [ALPHA], seats: [ALPHA_SEAT], wrapFetch: withTickets, service: null });
+  s.report("open", { pid: 17 });
+  assert.equal(await s.go(), 0, s.io.text());
+  assert.ok(s.io.out.includes(`  · ${STARTS}`), s.io.text());
+});
+
+// The real run-headless.mjs with only its imports replaced, as the service manager would start it:
+// its timers run on the test's clock, and its stream opens `opensAfter` ms after the start.
+function startedRunner({ clock, home, opensAfter }) {
+  const timers = [];
+  const seats = new Map();
+  const startedAt = clock.t;
+  const setTimer = (fn, every) => {
+    const timer = { fn, every, next: clock.t + every, cleared: false, unrefed: false, unref() { timer.unrefed = true; } };
+    timers.push(timer);
+    return timer;
+  };
+  const config = JSON.parse(fs.readFileSync(cfgFile(home), "utf8"));
+  for (const spec of config.fleets.flatMap((f) => f.seats)) seats.set(spec.seat, { agent: spec.mupot_agent_id, transport: "connecting" });
+  const service = { seats, start: async () => {}, stop: async () => {}, status: () => [...seats].map(([seat, s]) => ({ seat, transport: s.transport })) };
+  const written = [];
+  const file = path.join(home, "state", "service-status.json");
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  const source = fs.readFileSync(new URL("../run-headless.mjs", import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
+  vm.runInNewContext(source, {
+    makeHealthWriter: (opts) => makeHealthWriter({ ...opts, file, now: () => clock.t, pid: 4242, write: (f, data) => { written.push(clock.t - startedAt); fs.writeFileSync(f, JSON.stringify(data)); } }),
+    currentVersion: () => "test", thisHost: () => "example-host", hasManagedFleet: () => false, grantReloadEnabled: () => false,
+    loadConfig: () => config, createSeatlink: () => service, herdrServedUuids: () => [], createApprovalCache: () => ({}),
+    makeOrcaGate: () => ({ orca: async () => null, problem: () => null }), resolveOrcaCli: () => "orca", makeOrca: () => ({}), makeRegistry: () => ({ lookup: () => null }),
+    resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({}), makeOperatorNotifier: () => async () => ({ ok: true }),
+    probeSeats() {}, makeStatusReporter: () => ({}), clampStatusInterval: () => 0, makeOrcaMailBridge: () => ({ pass: async () => {} }),
+    makeServeLock: () => ({ release() {}, verify: () => true }), guardServe: () => ({ stop() {} }), serveLockEnabled: () => false,
+    LOG_FILE: "unused", appendLine() {}, console: { log() {} }, process: { on() {}, once() {}, exit() {} }, os, path,
+    setInterval: setTimer, clearInterval: (timer) => (timer.cleared = true),
+  });
+  const advance = (ms) => {
+    for (const end = clock.t + ms; clock.t < end; ) {
+      clock.t += 500;
+      if (clock.t - startedAt >= opensAfter) for (const s of seats.values()) s.transport = "open";
+      for (const timer of timers) {
+        if (timer.cleared || clock.t < timer.next) continue;
+        timer.next += timer.every;
+        timer.fn();
+      }
+    }
+  };
+  return { advance, timers, written };
+}
+
+for (const seconds of [1, 8]) {
+  test(`a fresh install says "ready" when the service's stream opens after ${seconds} s`, async () => {
+    let s;
+    let runner;
+    s = setup({ names: ["Alpha"], wrapFetch: withTickets,
+      onStart: () => (runner ??= startedRunner({ clock: s.clock, home: s.home, opensAfter: seconds * 1000 })),
+      deps: { sleep: async (ms) => {
+        if (runner) return runner.advance(ms);
+        s.clock.t += ms;
+        answer(++s.state.polls);
+      } } });
+    const answer = (n) => { if (n === 1) { s.person.approveComputer(); s.person.grant(ALPHA); } };
+    assert.equal(await s.go(), 0, s.io.text());
+    assert.ok(s.io.out.includes("  ✓ Alpha: ready, mail wakes it from now on"), s.io.text());
+    // The quick look ends after 30 s, keeps no process alive, and an unchanged report is not rewritten.
+    runner.advance(40_000);
+    const quick = runner.timers.filter((t) => t.every === 2000);
+    assert.deepEqual(quick.map((t) => [t.cleared, t.unrefed]), [[true, true]]);
+    assert.ok(runner.written.filter((at) => at < 30_000).length === 2, `written at ${runner.written}`);
+  });
+}

@@ -85,6 +85,10 @@ esac
   const script = path.join(c.d, "install.sh");
   fs.writeFileSync(script, renderInstall({ version: VERSION, sha256: sha(bytes), base: `${hub.url}/download` }));
   const terminal = { ...c, env: { ...c.env, PATH: `${shim}:${c.tools}`, ORCA_CLI_COMMAND: path.join(shim, "orca") } };
+  // The stand-in service manager runs nothing: say what the started service would.
+  const state = c.env.ORCA_SEATLINK_STATE;
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(path.join(state, "service-status.json"), JSON.stringify({ version: VERSION, at: new Date().toISOString(), seats: [{ seat: "alpha", transport: "open" }] }));
   const line = await run(terminal, "", { cmd: `script -qec 'cat ${script} | sh' /dev/null` });
   const unit = path.join(c.home, ".config/systemd/user/mupot-seatlink.service");
   // As systemd does: the program and the environment of the service file, nothing of the terminal's.

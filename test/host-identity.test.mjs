@@ -535,3 +535,34 @@ test("doctor in Orca plugin mode says connect must run again for bots approved l
   assert.equal(await main(["doctor"], { io: io2, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 1);
   assert.match(io2.text(), /Approved, and found by name: Juniper, but not in your config yet\.[\s\S]*Run seatlink connect --plugin to save them: in Orca plugin mode/);
 });
+
+for (const headless of [true, false]) {
+  const command = headless ? "seatlink connect" : "seatlink connect --plugin";
+  test(`doctor ${headless ? "with the background service" : "in Orca plugin mode"} says \`${command}\` for a bot it cannot find and for no bot`, async () => {
+    const b = guestHome();
+    const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
+    if (!headless) {
+      delete cfg.serve;
+      delete cfg.serve_lock;
+    }
+    const save = () => fs.writeFileSync(b.cfgFile, JSON.stringify(cfg), { mode: 0o600 });
+    const doctor = async (granted) => {
+      const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, grants: { [GUEST_HOST]: granted }, fallback: async () => json(200, []) });
+      const io = makeTestIo();
+      await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) });
+      return io.text();
+    };
+    save();
+    const nobody = { agent_id: "44444444-5555-4666-8777-888888888888", slug: "nobody", name: "Nobody", runtime: "" };
+    const byName = await doctor([nobody]);
+    assert.ok(byName.includes(`Create or rename the bot in Orca, then run ${command}.`), byName);
+    const byId = await doctor([{ ...nobody, orca_bot_id: "99999999-9999-4999-8999-999999999999" }]);
+    assert.ok(byId.includes(`Restore the bot in Orca or re-approve it, then run ${command}.`), byId);
+    // Approved, and the one bot is switched off in the config: nothing to add, nothing unmatched.
+    cfg.fleets[0].seats = [{ seat: "juniper", mupot_agent_id: BOT_AGENT, delivery_kind: "bot", bot_id: ORCA_BOT.id, bot_name: ORCA_BOT.name, enabled: false }];
+    save();
+    const none = await doctor([{ ...nobody, slug: "juniper", name: ORCA_BOT.name }]);
+    assert.ok(none.includes(`No bot is set up yet.`) && none.includes(`Run ${command}.`), none);
+    if (headless) assert.doesNotMatch(`${byName}${byId}${none}`, /--plugin/);
+  });
+}

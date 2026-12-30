@@ -114,7 +114,17 @@ function startServing(granted, grantDeps) {
   // while this runner serves (not while fenced) and at most once a minute unless a seat changed.
   const health = makeHealthWriter({ service, version: currentVersion(), problem: gate.problem });
   const writeHealth = () => { try { if (!fenced()) health.tick(); } catch (e) { log(`status snapshot not written: ${e.code ?? e.message}`); } };
-  service.start().then(writeHealth, (e) => { log(`start failed: ${e.message}`); process.exit(1); });
+  // `seatlink connect` waits a few seconds for this report to say that a stream is open: for the
+  // first 30 s it is looked at every 2 s (still written only when something changed).
+  const watchStart = () => {
+    let looks = 0;
+    const timer = setInterval(() => {
+      if (!stopping) writeHealth();
+      if (stopping || ++looks >= 15) clearInterval(timer);
+    }, 2000);
+    timer?.unref?.();
+  };
+  service.start().then(() => { writeHealth(); watchStart(); }, (e) => { log(`start failed: ${e.message}`); process.exit(1); });
   const api = config.mupot_api_url || "https://mupot.mumega.com";
   // Slice 2 (off per seat/fleet unless status_report:true): terminal state recorded locally, never sent to mupot. status_interval_ms >= 300000 enables the
   // periodic probe of idle seats; unset or 0 reports only from probes that already run.

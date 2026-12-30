@@ -10,7 +10,7 @@ import crypto from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { compareSemver, currentVersion, newestRelease, installKind, latestRelease } from "../lib/setup/version.mjs";
 import { update } from "../lib/setup/update.mjs";
-import { renderSystemdUnit, renderLaunchdPlist, installService, uninstallService, serviceStatus, restartService, findOtherServers, checkPaths, servicePath, UNIT_NAME, LAUNCHD_LABEL, serviceProgram } from "../lib/setup/service-install.mjs";
+import { renderSystemdUnit, renderLaunchdPlist, installService, uninstallService, serviceStatus, restartService, findOtherServers, checkPaths, servicePath, UNIT_NAME, LAUNCHD_LABEL, serviceProgram, serviceConfigFile } from "../lib/setup/service-install.mjs";
 import { makeTestIo } from "../lib/setup/io.mjs";
 import { main } from "../lib/setup/cli.mjs";
 
@@ -772,4 +772,33 @@ test("the copy is made also when the new text is the old one: it is there whenev
   const r = await again(home);
   assert.equal(r.unit, same);
   assert.equal(fs.readFileSync(COPY(unitOf(home)), "utf8"), same);
+});
+
+// ── what the unit says, read as systemd reads it ─────────────────────────────────────────────
+
+const ourConfig = (home, config, dropIn) => {
+  const file = unitOf(home);
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, renderSystemdUnit({ node: process.execPath, pluginDir: REPO, configFile: config, pathEnv: "/usr/bin:/bin" }));
+  if (dropIn) {
+    fs.mkdirSync(`${file}.d`, { recursive: true });
+    fs.writeFileSync(path.join(`${file}.d`, "mine.conf"), `[Service]\n${dropIn}\n`);
+  }
+  return serviceConfigFile({ platform: "linux", home });
+};
+
+test("an apostrophe or a quote in the config path is read as it was written", { skip: process.platform === "win32" }, () => {
+  const written = "/home/user/O'Brien/fleets.json";
+  assert.equal(ourConfig(linuxHome(), written), written);
+  // A person's drop-in: a quote of the other kind is a letter, and \" and \\ are read as systemd reads them.
+  for (const [line, config] of [
+    [`Environment='ORCA_SEATLINK_CONFIG=/home/user/a "b"/fleets.json'`, '/home/user/a "b"/fleets.json'],
+    [String.raw`Environment="ORCA_SEATLINK_CONFIG=/home/user/a \"b\"/fleets.json"`, '/home/user/a "b"/fleets.json'],
+    [String.raw`Environment="ORCA_SEATLINK_CONFIG=/home/user/a\\b/fleets.json"`, String.raw`/home/user/a\b/fleets.json`],
+  ]) assert.equal(ourConfig(linuxHome(), "/a/fleets.json", line), config, line);
+});
+
+test("Environment= without a value in a drop-in clears what came before it", { skip: process.platform === "win32" }, () => {
+  assert.equal(ourConfig(linuxHome(), "/a/fleets.json", 'Environment="PATH=/usr/bin"'), "/a/fleets.json");
+  assert.equal(ourConfig(linuxHome(), "/a/fleets.json", 'Environment=\nEnvironment="PATH=/usr/bin"'), null);
 });
