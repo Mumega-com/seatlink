@@ -172,8 +172,9 @@ bot, your admin grants it and you run `seatlink connect` once.
 The link you approve yourself works for 24 hours, and the background service makes a new one when it
 runs out. You can approve your computer for bots that are yours. On a computer that is not approved
 yet, for other people's bots, send them or an admin of their team the link. On a computer that is
-approved already, only its owner can open the link: the owner of the other bot uses the bot's page.
-The link holds nothing secret. Seatlink shows a link only on your mupot's own address.
+approved already, only its owner can open the link; for somebody else's bot, an admin or the lead of
+the bot's team allows it in mupot. The link holds nothing secret. Seatlink shows a link only on your
+mupot's own address.
 
 ## The Orca plugin instead of the background service
 
