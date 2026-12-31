@@ -10,7 +10,7 @@ without `config_version` is version 1. A future format change will upgrade old f
 (the file on disk is only rewritten when you run a command that says so), and a config written by a
 newer seatlink is refused with a plain message instead of being misread.
 
-## [0.3.1] — not released
+## [0.3.1] — 2026-12-31
 
 ### What is easier
 - One pasted line installs Seatlink and connects the computer: sign in, compare a code, press Approve.
