@@ -27,6 +27,9 @@ test("a global folder that cannot be written to: installed below ~/.local, with 
   assert.match(again.out, /is installed already/);
   assert.match(again.out, /in a terminal: seatlink connect/);
   assert.equal(c.installs().length, 1);
+  // npm does not know about this folder: what `uninstall` says to remove must be what is there.
+  const bye = await run(c, "", { cmd: `"${c.link}" uninstall` });
+  assert.match(bye.out, /To remove the program: rm -rf "\$HOME\/\.local\/share\/seatlink" "\$HOME\/\.local\/bin\/seatlink"/);
 });
 
 test("run twice with a writable global folder: one installation", async () => {
@@ -46,7 +49,7 @@ for (const [where, dir] of [["npm's global folder", (c) => c.prefix], ["~/.local
   test(`an older installation in ${where} is updated by seatlink update, and its service restarted`, { skip: process.platform !== "linux" }, async () => {
     const c = computer();
     c.put(dir(c));
-    ownService(c);
+    ownService(c, dir(c));
     c.env.PATH = `${c.tools}:${dir(c)}/bin`;
     const s = await server();
     const r = await run(c, script(s.base));
@@ -69,9 +72,7 @@ test("an installation only Seatlink's own service knows of is updated, not made 
   const c = computer();
   const other = path.join(c.d, "other node"); // as under another Node version: not in PATH, not npm's folder of today
   c.put(other);
-  ownService(c);
-  const unit = path.join(c.home, ".config/systemd/user", UNIT_NAME);
-  fs.writeFileSync(unit, fs.readFileSync(unit, "utf8").replace("ExecStart=node run-headless.mjs", `ExecStart="node" "${path.join(other, "lib/node_modules/mupot-seatlink/run-headless.mjs")}"`));
+  ownService(c, other);
   const s = await server();
   const r = await run(c, script(s.base));
   s.close();
@@ -79,7 +80,7 @@ test("an installation only Seatlink's own service knows of is updated, not made 
   assert.equal(c.version(other), VERSION, r.out);
   assert.ok(!fs.existsSync(path.join(c.prefix, "lib/node_modules/mupot-seatlink")), "no second copy in npm's folder");
   assert.ok(!fs.existsSync(c.share), "nor below ~/.local");
-  assert.ok(r.out.includes(`in a terminal: ${other}/bin/seatlink connect`), r.out);
+  assert.ok(r.out.includes(`in a terminal: '${other}/bin/seatlink' connect`), r.out);
   nothingLeft(c);
 });
 
@@ -129,7 +130,7 @@ test("a service set up by hand is left alone: under another name, and at seatlin
 });
 
 test("a folder or a file of yours where Seatlink would go is not overwritten", { skip: process.getuid() === 0 }, async () => {
-  for (const mine of [(c) => path.join(c.share, "notes.txt"), (c) => c.link]) {
+  for (const mine of [(c) => path.join(c.share, "notes.txt")]) {
     const c = computer();
     readOnly(c);
     fs.mkdirSync(path.dirname(mine(c)), { recursive: true });

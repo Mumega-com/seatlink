@@ -34,6 +34,7 @@ const jsonResp = (status, body) => new Response(JSON.stringify(body), { status, 
 
 const fakeBotRun = (bots = [{ id: "bot-alpha", name: "Alpha", agent: "claude", paused: false }]) =>
   async (cmd, args) => {
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") {
       return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots } }), stderr: "" };
     }
@@ -213,7 +214,7 @@ test("main.mjs connect: already approved computer reports honest handback status
   assert.equal(r1.status, "approved");
   assert.equal(r1.handback, "off");
   assert.match(a1.notes.at(-1).body, /Task handback: off \(wake-only pairing\)/);
-  assert.match(a1.notes.at(-1).body, /\/settings\/host-handback\/<company>/);
+  assert.doesNotMatch(a1.notes.at(-1).body, /<company>/);
   assert.match(a1.notes.at(-1).body, /flight_control = 1/);
   await main.deactivate();
 
@@ -767,5 +768,22 @@ test("main.mjs connect: an approved computer saves what it may wake when the req
   assert.equal(res.saved, true, notes.at(-1).body);
   assert.deepEqual(res.seats, ["Alpha"]);
   assert.match(notes.at(-1).body, /Could not ask mupot to approve: Beta/);
+  await main.deactivate();
+});
+
+test("main.mjs connect: a seat that is not woken stays in the file when the request for it fails", async () => {
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [hostKeyX()]: HOST_ID }, allowAddBots: true });
+  srv.whoami.grant(HOST_ID, ALPHA_GRANT);
+  writeConfig(managedFile([ALPHA_SEAT, { ...ALPHA_SEAT, seat: "beta", mupot_agent_id: AGENT_BETA, bot_id: "bot-beta", bot_name: "Beta" }]));
+  const fetchImpl = async (url, init) => {
+    if (String(url).endsWith("/approval-request")) return jsonResp(503, { error: "x" });
+    if (!String(url).endsWith("/api/fleet/events/ticket")) return srv.fetchImpl(url, init);
+    const { agents } = JSON.parse(init.body);
+    return jsonResp(200, { ok: true, ticket: "tk-test", agents: agents.filter((a) => a !== AGENT_BETA), refused: agents.filter((a) => a === AGENT_BETA).map((agent) => ({ agent, reason: "not_granted" })) });
+  };
+  const { commands, notes } = await activateWith({ run: fakeBotRun(AB), fetchImpl });
+  const res = await commands.connect({ url: API, tenant: TENANT });
+  assert.equal(res.saved, true, notes.at(-1).body);
+  assert.deepEqual(savedFleet().seats.map((s) => s.bot_id).sort(), ["bot-alpha", "bot-beta"]);
   await main.deactivate();
 });

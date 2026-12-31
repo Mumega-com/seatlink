@@ -32,7 +32,7 @@ function runner({ managed = true, granted, changeTo = null, reload = false, relo
     fetch: async () => { throw new Error('no network in this fixture'); },
     resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({ alert() {}, clear() {} }),
     os, path, createSeatlink: (opts) => { createdWith = opts.config; return service; }, herdrServedUuids: () => [],
-    makeOrca: () => ({}), makeRegistry: () => ({ lookup: () => null }),
+    makeOrcaGate: () => ({ orca: async () => null, problem: () => null }), resolveOrcaCli: () => 'orca', makeOrca: () => ({}), makeRegistry: () => ({ lookup: () => null }),
     probeSeats() {}, makeStatusReporter: () => ({}), clampStatusInterval: () => 0,
     makeOrcaMailBridge: () => ({ pass: async () => {} }), clampFlightTick: () => 20000, makeOperatorNotifier: () => async () => ({ ok: true }),
     makeSpool: () => { throw new Error('unexpected spool'); },

@@ -10,48 +10,135 @@ without `config_version` is version 1. A future format change will upgrade old f
 (the file on disk is only rewritten when you run a command that says so), and a config written by a
 newer seatlink is refused with a plain message instead of being misread.
 
-## [Unreleased]
+## [0.3.1] — 2026-12-31
 
-### What changes for you
+### What is easier
+- One pasted line installs Seatlink and connects the computer: sign in, compare a code, press Approve.
+- A bot you add later needs nothing on the computer: seatlink asks mupot for it and wakes it once approved.
+- One bot that cannot be approved no longer stops the others.
+- Running `connect` again keeps the bots that work.
+- mupot's "Test wake" can now be confirmed for an Orca bot.
+- A bot that is in your config but has no permission yet is now asked for, like a new one.
+- The messages no longer send you to an admin for what the owner of a bot and computer can do in mupot. The line under an approval link now reads:
+
+  > Open this link and sign in to approve this computer. If you can't approve it, send the link to the bot's owner or to an admin of their team.
+
+
+### Before you update
+What can behave differently on a computer that works today:
+
+- **A fleet you made yourself holds a bot or an agent only with `"mode": "live"`.** Without it the fleet
+  only watches, and the fleet seatlink manages may now get a seat for the same bot or agent.
+- **Of two seats with one name, or for one agent, the one that wakes is kept**, in either order in the
+  file. Of two that both wake, the later keeps the name, as before, and the log names the other.
+- **The background service asks mupot for new bots by itself.** It sends the names, Orca ids and agent
+  ids of bots that are not woken yet, so requests you did not make by hand appear in mupot. To keep a bot from
+  being woken, press "End the wake" on its page in mupot (if you allowed it yourself; on an older mupot, only an admin or the team's lead; otherwise an admin or the bot's team lead), set `"enabled": false` on its seat in the
+  fleet seatlink manages, or pause it in Orca.
+- **The service restarts itself (exit 76) for newly approved bots**, not only for the first. A service
+  you set up by hand has to restart on a non-zero exit, or it stops waking at that moment. `update`
+  does not restart such a service for you.
+- **A grant that names a bot's id is matched by that id only**, never by name.
+- **Run `seatlink update` from a terminal inside Orca**, where `orca bot list` works. It writes the
+  service file anew. From another terminal it keeps the folder of `orca` the old file names. If `orca`
+  is nowhere, it says so, exits 1 and leaves the service file as it was: the new version is installed,
+  but the running service goes on with the old one until you run `seatlink service install` in a
+  terminal inside Orca.
+- **What you changed by hand in the service file:** your own variables, other settings, folders on PATH
+  and the config file it reads are kept; on a Mac also your other keys, your log file and your
+  interval. A line Seatlink writes itself, such as the start command, is written anew, and comments are
+  not carried over. **The old file stays beside the new one** as `<name>.before-0.3.1`, and the update
+  says where: it is the way back. If you go back and change it, the next update keeps that one too, as
+  `<name>.before-0.3.1.2`; no copy is replaced.
+- **Another program named `orca`** (the GNOME screen reader has that name) is no longer taken for Orca.
+  `connect`, `init`, `update` and `service install` use the first `orca` that answers like Orca: first
+  in the folders your service file names, then on your PATH. An unknown one is asked only for help, so
+  the screen reader does not start. If none does, they say which program they
+  found, and the service file stays as it is.
+  The background service and the Orca plugin ask too, before they start anything with the `orca` on
+  their PATH. If it is not Orca they start nothing with it, say so in the log and in `seatlink doctor`,
+  and ask again every few minutes. Mail waits until then, as when Orca is closed.
+- **Of the `%` words in a Linux service file** Seatlink reads `%h` (your home folder) and `%%`. With
+  another one in PATH or in the config place it leaves the file as it is, says so and exits 1.
+- **A bot you only watched may be woken after the update**, because a fleet that only watches no longer
+  keeps its bot or agent for itself.
+- **A fleet of another computer in the same file no longer counts as serving an agent here.**
+- **`seatlink init` no longer switches a bot on again** that you switched off.
+- **The Orca plugin runs the old code until you reload it** in Orca → Settings → Plugins.
+- **`--url`, `--api` and `--tenant` no longer move the address or workspace** while the file holds a
+  fleet of another computer.
+- You no longer need `seatlink init` for a later bot.
+
+### Installing and connecting
 - **One line to install,** from the first release that carries `install.sh`:
-  `curl -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/install.sh | sh`. The script
+  `curl --proto '=https' -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/install.sh | sh`. The script
   is short; read it first if you like. It needs Node 22 and asks for no sudo. It installs one fixed
   version and checks its SHA-256, updates an installation that is there already (also one only the
   background service knows of, under another Node version), leaves a git checkout
-  and a hand-made service alone, and starts `seatlink connect`. Where npm's global folder cannot be
-  written to, Seatlink goes to `~/.local/share/seatlink` with a link in `~/.local/bin`.
-- **An approved computer keeps going when mupot cannot be asked about new bots.** `seatlink connect`
-  and the plugin save what may already be woken and say that they could not ask.
-- **A bot switched off in the fleet seatlink manages is never named in a request for approval.**
-- **`seatlink connect` saves what you approved.** One bot that cannot be approved no longer stops the
-  others: after you decide, connect saves the approved bots, names the ones left out and installs the
-  service. On a new computer in a terminal it waits up to 30 minutes for you. A computer that is approved
-  already does not wait while the background service runs: connect saves, shows the link for the new
-  bots, and the service picks your approval up. The plugin's "Connect this computer" saves what was
-  approved too.
-- **A request that ran out is made again, by the background service only,** with a mupot that takes
-  requests for more bots, once the one before has run out. The plugin does not do this: run
-  connect again. A paused bot, or one switched off in the fleet seatlink manages, is not asked for. A bot you stopped in mupot is
-  left out when seatlink still knows it had a seat for it; otherwise mupot refuses the request.
+  and a hand-made service alone, and starts `seatlink connect`. It also leaves alone a service of
+  Seatlink's own that runs from a git checkout or from anything that is not an npm installation, and
+  stops when a service file cannot be read. Where npm's global folder cannot be
+  written to, Seatlink goes to `~/.local/share/seatlink` with a link in `~/.local/bin`, and
+  `seatlink uninstall` names those two to remove. A file or program of yours at
+  `~/.local/bin/seatlink` stays; the command is then at `~/.local/share/seatlink/bin/seatlink`.
+- **`seatlink connect` is new**, and so is "Connect this computer" in the Orca plugin: they make the
+  key, show a link to approve this computer and its bots, save your config and install the service.
+  `connect` also takes `--url`, `--tenant`, `--no-open`, `--no-wait`, `--plugin`, `--verify` and `--json`.
+- **`connect` saves what you approved.** After you decide, it saves the approved bots, names the ones
+  left out and installs the service. On a new computer in a terminal it waits up to 30 minutes for you.
+  A computer that is approved already does not wait while the background service runs.
+- **An approved computer keeps going when mupot cannot be asked about new bots.** `connect` and the
+  plugin save what may already be woken and say that they could not ask.
+- **`connect` ends in plain words:** one line per bot (`ready`, or what is missing and who does it) and
+  what to do now. How a bot was matched and reached is in `--verbose` and in `seatlink.log`. Task
+  handback is mentioned only when it is on. Ctrl-C while waiting says that nothing was saved and until
+  when the link is good. `doctor` calls a stream that is pending in the first half minute "just
+  started", not a fault. It does not say `ready` or "no bot is woken" where that is not so: a fleet set
+  to watch is named as watched only (also in `--json` and `--verify`), and your own `live` fleet counts. `--verify` waits up to 30
+  seconds for the service to connect.
+- **Your service file keeps what you set.** `update` and `connect` write it anew and keep your own
+  variables and settings, the folders on its PATH, and the config file it reads. The other commands
+  read that same config file. The new file is no more readable than the old one was. A first
+  installation where `orca` is not found says so and writes no service.
+- **When mupot cannot be asked about new bots,** `connect` says what to do, and `--json` has
+  `"approval": {"status": "failed", "reason": ...}` with `ok` still true for what is saved.
+- **The request names each bot's Orca id** as well as its name. An older mupot that does not take the id
+  is asked with names only.
+
+### Which bots are woken
+- **A fleet that only watches holds nothing also at the start with `grant_reload`.**
+- **New bots are found while the service runs.** It looks at Orca's list every 4 minutes, on your
+  computer. While a bot there is not woken it asks mupot once per look which agents it may wake, so a
+  bot allowed on its page starts within five minutes, whatever came first. A bot mupot lists but whose
+  stream was turned away is tried again within the hour, by a restart. When a bot's permission
+  ends, a notice still held back for it is dropped. A request that ran out is made again, by the
+  service only (not by the plugin: run connect again). With more than 16 bots and none approved it makes
+  one request, not one a minute.
+- **A paused bot, or one switched off in the fleet seatlink manages, is not asked for or named.** A bot
+  you stopped in mupot is left out when seatlink still knows it had a seat; otherwise mupot refuses the
+  request. When a bot is left out, the command says so.
 - **Running `connect` or `init` again keeps what worked.** A bot that is on keeps its seat while mupot
-  still grants its agent and the bot is still in Orca, also when the match is no longer clear (two agents
-  that fit, a grant that names a bot Orca does not have): connect names it and removes nothing. It is
-  removed when its agent is stopped or no longer granted, when the bot is gone from Orca, when you
-  switched that seat off, or when a fleet you made yourself (mode `live`) wakes that bot or agent. Fleets of other computers in the same file stay as they are, and so do keys you set
-  by hand on the fleet seatlink manages. When a stopped bot had a seat, the fleet remembers it in
-  `stopped_seats`. When Orca's list cannot be read, the service changes nothing and does not restart.
-- **A switched-off seat in a fleet you made yourself says only that that fleet does not wake the bot,**
-  as before, so a bot can be moved to `seatlink connect`. Only a seat switched off in the fleet seatlink
-  manages means "do not wake this bot", and a seat that is on for the same bot still counts.
-- **A fleet you made yourself that only watches (`observe`) holds neither a bot nor an agent.** The
-  fleet that wakes gets a seat for what it names, at the start, in every command and with
-  `grant_reload`, and of two seats for one agent or with one name the one that wakes is kept, in either
-  order in the file (the log names the seat left out). A fleet of another computer in the same file no
-  longer counts as serving an agent here, and `--url`, `--api` or `--tenant` cannot move the address or
-  workspace while the file holds a fleet of another computer. When a bot is left out because it is
-  switched off, or because its agent was stopped in mupot, the command says so.
-- **With more than 16 bots and none approved yet, the service makes one request and says it once,**
-  not again every minute, while no further bot fits in it.
+  still grants its agent and the bot is still in Orca, also when the match is no longer clear: connect
+  names it and removes nothing. It is removed when its agent is stopped or no longer granted, when the
+  bot is gone from Orca, when you switched that seat off, or when a `live` fleet you made yourself wakes
+  that bot or agent. Fleets of other computers and keys you set by hand stay. When Orca's list cannot be
+  read, the service changes nothing and does not restart.
+- **A switched-off seat in a fleet you made yourself says only that that fleet does not wake the bot**,
+  so a bot can be moved to `connect`.
+- **New grants without a restart (off unless you turn it on).** With `"grant_reload": true` at the top
+  of `fleets.json`, the background service picks up a newly approved bot and drops a stopped one while
+  it runs: no restart, no hand edit. It keeps asking mupot about local bots that are not woken yet,
+  once each time that set changes, and not while a link it already made is still open (0.2.6 stopped
+  asking once any bot was approved).
+- **Explicit bots only, with the flag.** An agent is woken only through a seat in your config or the
+  Orca bot id mupot names for its grant (`orca_bot_id`). A bot's name, or the runtime label, never
+  picks a bot. Agents mupot grants with no such id are named in the log and not woken. REFERENCE.md
+  "grant_reload" says exactly what mupot must return.
+- **Nothing cut.** A reload opens one new socket for the new agents only; existing subscriptions are
+  never touched, and one agent never gets two consumers. A reload that fails half way is finished by
+  the next one.
+
+### Test wake
 - **Seatlink confirms a wake test for Orca bots and mail seats.** mupot's "Test wake" button sends a
   test message; once seatlink has passed its notice on to an Orca bot (or a mail seat) whose chat was
   idle, it sends a signed confirmation (`POST /api/fleet/events/wake-receipt`). Only Orca bots, and mail
@@ -69,18 +156,11 @@ newer seatlink is refused with a plain message instead of being misread.
 - **`User-Agent: mupot-seatlink/<version>`** on the ticket request and the confirmation, so the server
   can tell an old seatlink from one that can confirm a test. An older version sends no such
   `User-Agent` on the ticket request.
-- **New grants without a restart (off unless you turn it on).** With `"grant_reload": true` at the top
-  of `fleets.json`, the background service picks up a newly approved bot and drops a stopped one while
-  it runs: no restart, no hand edit. It keeps asking mupot about local bots that are not woken yet,
-  once each time that set changes, and not while a link it already made is still open (0.2.6 stopped
-  asking once any bot was approved).
-- **Explicit bots only, with the flag.** An agent is woken only through a seat in your config or the
-  Orca bot id mupot names for its grant (`orca_bot_id`). A bot's name, or the runtime label, never
-  picks a bot. Agents mupot grants with no such id are named in the log and not woken. REFERENCE.md
-  "grant_reload" says exactly what mupot must return.
-- **Nothing cut.** A reload opens one new socket for the new agents only; existing subscriptions are
-  never touched, and one agent never gets two consumers. A reload that fails half way is finished by
-  the next one.
+
+### Flights and task handback
+- **Flights can be built from Orca's own records** (`"flight_source": "orca"`, off unless you set it),
+  with no marker lines in a worker's brief. A bot seat joins only with `"flight_reporting": true` on the
+  seat itself. REFERENCE.md "Building flights from Orca records" has the details.
 - **Task handback on a worker's pull request (off unless you turn it on).** With `"handback": true` at
   the top of `fleets.json`, when a worker of a flight this computer started finishes `succeeded` and its
   final report names exactly one GitHub pull request, seatlink hands the flight's tasks back for review
@@ -96,12 +176,28 @@ newer seatlink is refused with a plain message instead of being misread.
   dropped from `flights.json` once the handback settles. mupot's `whoami` may now say `handback: false` per
   granted agent: seatlink then sends nothing for that agent's flights (no alert); `true` or no answer leaves it
   to the server as before.
+
+### Other
 - **Status files have a stability policy.** `receipts.jsonl` and `service-status.json` are now documented
   for other local tools to read: new keys may appear in any release, and any removal, rename or change of
   meaning is called out here in its own **Breaking** line. REFERENCE.md "Local status files" says exactly
   what readers may rely on. No file changes in this release.
 
 ### Fixed
+- **An update no longer leaves a Mac without its background service** (seen on a real Mac). macOS can
+  still be ending the old service when the new one is loaded, and then refuses it. Seatlink now waits
+  until the old one is gone and tries again, about half a minute in all; the first Ctrl-C there only
+  says what stopping would do. `seatlink service restart` also loads a service that is not loaded.
+- **An update whose new version cannot be started puts the old one back** and starts it, and its last
+  lines say whether bots are being woken. This holds for updates from 0.3.1 on; the update to 0.3.1
+  is done by the version you have now.
+- On Linux, `update` and `service restart` give a service that is still sending the time to stop.
+- **The background service finds `orca` wherever your terminal finds it.** With `orca` outside
+  `/usr/local/bin`, `/opt/homebrew/bin` and `/usr/bin`, the service file had no folder for it, so a
+  bot was approved and never woken.
+- **Flight reports:** the follow-up after a worker is no longer refused when already covered, the pull
+  request address of a dispatch is found again, and lineage, several tasks on one worker and flights
+  already landed are handled.
 - **A large answer to a confirmation is no longer copied whole.** When the server answers a wake
   confirmation with a large body, seatlink now cuts the part it keeps (4096 bytes) before copying it, instead
   of copying it first.

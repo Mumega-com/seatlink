@@ -124,6 +124,7 @@ function fakeRun() {
   const calls = [];
   const run = async (cmd, args) => {
     calls.push([cmd, ...args].join(" "));
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: [OTHER_BOT, ORCA_BOT] } }), stderr: "" };
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
     if (args.join(" ").startsWith("--user show -p LoadState")) return { ok: true, code: 0, stdout: "not-found\n", stderr: "" };
@@ -167,7 +168,7 @@ test("approved but no bot granted yet: init says it waits for the admin to appro
   const io = makeTestIo(["", "", "y"]);
   assert.equal(await main(["init", "--no-service"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 0, io.text());
   // Served by the background service: it checks only until its first bots are approved.
-  assert.match(io.text(), /Waiting for your admin to approve your bots\.\n  The background service keeps checking and starts waking the bots approved by the time it first finds any\. For a bot approved after that, run seatlink init again \(or seatlink service restart\)\./);
+  assert.match(io.text(), /Waiting for the approval of your bots, on the bot's page in mupot\.\n  The background service keeps checking and wakes each bot once it is approved, also a bot you add later: you do not have to run seatlink again for it\./);
   // Served by the Orca plugin: nothing looks bots up by itself, and init says so.
   const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
   delete cfg.serve;
@@ -175,7 +176,7 @@ test("approved but no bot granted yet: init says it waits for the admin to appro
   fs.writeFileSync(b.cfgFile, JSON.stringify(cfg), { mode: 0o600 });
   const io2 = makeTestIo(["", "", "y"]);
   assert.equal(await main(["init", "--no-service"], { io: io2, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 0, io2.text());
-  assert.match(io2.text(), /Waiting for your admin to approve your bots\.\n  In Orca plugin mode seatlink does not look up bots by itself: once your admin has approved them, run seatlink init again\./);
+  assert.match(io2.text(), /Waiting for the approval of your bots, on the bot's page in mupot\.\n  In Orca plugin mode seatlink does not look up bots by itself: once they are approved, run seatlink connect --plugin\./);
   assert.doesNotMatch(io2.text(), /keeps checking/, "plugin mode makes no promise it cannot keep");
   assert.deepEqual(JSON.parse(fs.readFileSync(b.cfgFile, "utf8")).fleets[0].seats, []);
 });
@@ -282,7 +283,7 @@ test("doctor: no host id in the config — finds it and checks grants as that ho
   io = makeTestIo();
   assert.equal(await main(["doctor"], { io, ...cliDeps(g.home, { fetchImpl: none.fetchImpl }) }), 1);
   assert.match(io.text(), new RegExp(`Waiting for mupot to approve this computer\\.[\\s\\S]*Send this code to your admin: ${g.x}`));
-  assert.match(io.text(), /The background service keeps checking and starts waking the bots approved by the time it first finds any\. For a bot approved after that, run seatlink init again/);
+  assert.match(io.text(), /The background service keeps checking and wakes each bot once it is approved, also a bot you add later/);
   assert.doesNotMatch(io.text(), /--host-id|host id/i);
 });
 
@@ -304,7 +305,7 @@ test("doctor, before any bot: approved with no grant says it waits for the admin
   const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, fallback: async () => json(200, []) });
   const io = makeTestIo();
   assert.equal(await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 1);
-  assert.match(io.text(), /mupot has approved this computer\. Waiting for your admin to approve your bots\./);
+  assert.match(io.text(), /mupot has approved this computer\. Waiting for the approval of your bots, on the bot's page in mupot\./);
   srv.grant(GUEST_HOST, BOT_GRANT);
   const io2 = makeTestIo();
   await main(["doctor"], { io: io2, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) });
@@ -377,7 +378,7 @@ test("the service waits quietly for the admin, then asks to restart once a bot i
   assert.equal(RESTART_CODE, 76);
   // Two facts, each said once: why there is no link for the bots here, and the bot that was found.
   assert.ok(logs.length <= 2, "no line per try");
-  // Already serving its bot: continuous discovery polls locally every 5m with zero network calls while unchanged.
+  // Already serving its bot: continuous discovery looks at Orca every 5m. Other bots here are not woken, so each look asks whoami once.
   const served = await resolveGrantedSeats(deps);
   const callsBefore = srv.calls.length;
   let polls = 0;
@@ -392,7 +393,7 @@ test("the service waits quietly for the admin, then asks to restart once a bot i
     sleep: async () => { if (++polls >= 3) ac.abort(); },
     onChange: async () => { changes++; },
   });
-  assert.equal(srv.calls.length, callsBefore, "zero network calls while local bots are unchanged");
+  assert.equal(srv.calls.length, callsBefore + 2, "bots here are not woken: one whoami per look, two looks");
   assert.equal(changes, 0);
   // A hand-made config (no init fleet) is never looked up.
   const hand = await resolveGrantedSeats({ ...deps, config: { ...config, fleets: [{ ...config.fleets[0], managed_by: undefined }] } });
@@ -479,7 +480,7 @@ test("a runtime label naming a bot this computer lacks never falls through to an
   // init asks, by name; --yes leaves it out and says why.
   const agent = { ...missing, agent_id: BOT_AGENT };
   const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, grants: { [GUEST_HOST]: [agent] } });
-  const scoutOnly = () => { const r = fakeRun(); return async (cmd, args) => (args[0] === "bot" ? { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: [OTHER_BOT] } }), stderr: "" } : r(cmd, args)); };
+  const scoutOnly = () => { const r = fakeRun(); return async (cmd, args) => (args[0] === "bot" && args.at(-1) !== "--help" ? { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: [OTHER_BOT] } }), stderr: "" } : r(cmd, args)); };
   const io = makeTestIo(["", "", "0", "y"]);
   assert.equal(await main(["init", "--no-service"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl, run: scoutOnly() }) }), 0, io.text());
   assert.match(io.text(), /mupot says "Scout" runs as the Orca bot "Juniper", but no bot here has that name\.\n  Which Orca bot is "Scout"\?\n    1\) Scout\n    0\) none of these/);
@@ -519,7 +520,7 @@ test("a bot a hand-made fleet already uses is never given a newly granted agent 
   assert.match(io.text(), /mupot lets this computer wake "Scout", but no Orca bot here has that name/);
 });
 
-test("doctor in Orca plugin mode says init must run again for bots approved later", async () => {
+test("doctor in Orca plugin mode says connect must run again for bots approved later", async () => {
   const b = guestHome();
   const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
   delete cfg.serve;
@@ -528,9 +529,59 @@ test("doctor in Orca plugin mode says init must run again for bots approved late
   const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, fallback: async () => json(200, []) });
   const io = makeTestIo();
   assert.equal(await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 1);
-  assert.match(io.text(), /In Orca plugin mode seatlink does not look up bots by itself: once your admin has approved them, run seatlink init again\./);
+  assert.match(io.text(), /In Orca plugin mode seatlink does not look up bots by itself: once they are approved, run seatlink connect --plugin\./);
   srv.grant(GUEST_HOST, BOT_GRANT);
   const io2 = makeTestIo();
   assert.equal(await main(["doctor"], { io: io2, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) }), 1);
-  assert.match(io2.text(), /Approved, and found by name: Juniper, but not in your config yet\.[\s\S]*Run seatlink init to save them: in Orca plugin mode/);
+  assert.match(io2.text(), /Approved, and found by name: Juniper, but not in your config yet\.[\s\S]*Run seatlink connect --plugin to save them: in Orca plugin mode/);
+});
+
+for (const headless of [true, false]) {
+  const command = headless ? "seatlink connect" : "seatlink connect --plugin";
+  test(`doctor ${headless ? "with the background service" : "in Orca plugin mode"} says \`${command}\` for a bot it cannot find and for no bot`, async () => {
+    const b = guestHome();
+    const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
+    if (!headless) {
+      delete cfg.serve;
+      delete cfg.serve_lock;
+    }
+    const save = () => fs.writeFileSync(b.cfgFile, JSON.stringify(cfg), { mode: 0o600 });
+    const doctor = async (granted) => {
+      const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, grants: { [GUEST_HOST]: granted }, fallback: async () => json(200, []) });
+      const io = makeTestIo();
+      await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) });
+      return io.text();
+    };
+    save();
+    const nobody = { agent_id: "44444444-5555-4666-8777-888888888888", slug: "nobody", name: "Nobody", runtime: "" };
+    const byName = await doctor([nobody]);
+    assert.ok(byName.includes(`Create or rename the bot in Orca, then run ${command}.`), byName);
+    const byId = await doctor([{ ...nobody, orca_bot_id: "99999999-9999-4999-8999-999999999999" }]);
+    assert.ok(byId.includes(`Restore the bot in Orca or re-approve it, then run ${command}.`), byId);
+    // Approved, and the one bot is switched off in the config: nothing to add, nothing unmatched.
+    cfg.fleets[0].seats = [{ seat: "juniper", mupot_agent_id: BOT_AGENT, delivery_kind: "bot", bot_id: ORCA_BOT.id, bot_name: ORCA_BOT.name, enabled: false }];
+    save();
+    const none = await doctor([{ ...nobody, slug: "juniper", name: ORCA_BOT.name }]);
+    assert.ok(none.includes(`No bot is set up yet.`) && none.includes(`Run ${command}.`), none);
+    if (headless) assert.doesNotMatch(`${byName}${byId}${none}`, /--plugin/);
+  });
+}
+
+test("doctor: a bot allowed in mupot a moment ago is said to start within five minutes", async () => {
+  const b = guestHome({ hostId: GUEST_HOST, seats: true });
+  const scout = { agent_id: "44444444-5555-4666-8777-888888888888", slug: "scout", name: OTHER_BOT.name, runtime: "" };
+  const doctor = async (granted, { serve = "headless" } = {}) => {
+    const cfg = JSON.parse(fs.readFileSync(b.cfgFile, "utf8"));
+    cfg.serve = serve;
+    if (!serve) delete cfg.serve;
+    fs.writeFileSync(b.cfgFile, JSON.stringify(cfg), { mode: 0o600 });
+    const srv = whoamiServer({ registered: { [b.x]: GUEST_HOST }, grants: { [GUEST_HOST]: granted }, fallback: async (url, init) => (String(url).includes("/ticket") ? json(200, { ticket: "t", agents: JSON.parse(init.body).agents, refused: [] }) : json(200, [])) });
+    const io = makeTestIo();
+    await main(["doctor"], { io, ...cliDeps(b.home, { fetchImpl: srv.fetchImpl }) });
+    return io.text();
+  };
+  const allowed = await doctor([BOT_GRANT, scout]);
+  assert.match(allowed, /"Scout" is allowed in mupot and not woken yet: the background service starts it within five minutes/);
+  assert.doesNotMatch(await doctor([BOT_GRANT]), /allowed in mupot and not/);
+  assert.match(await doctor([BOT_GRANT, scout], { serve: null }), /"Scout" is allowed in mupot and not woken yet\.[\s\S]*Run seatlink connect --plugin\./);
 });

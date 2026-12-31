@@ -175,6 +175,8 @@ From the seatlink folder Orca loads (`cd <that folder>`; with an npm install, `s
    ```
 
    `bootout` sends SIGTERM. The runner stops every seat, drains in-flight sends and releases the lock.
+   `bootout` can return before that has ended. Until `launchctl print` with the same name says it
+   cannot find the service, `bootstrap` may be refused with "5: Input/output error".
 2. Remove `"serve": "launchd"` from `fleets.json`. Also remove `"serve_lock": true` to get exactly
    the 0.1.12 behaviour back, with no lock file at all.
 3. Restart Orca. The plugin serves as before. If `"serve_lock"` is still on, look for

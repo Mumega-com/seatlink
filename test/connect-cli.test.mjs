@@ -39,6 +39,7 @@ function fakeRun({ bots = DEFAULT_BOTS, orcaOk = true, orcaCode = 0, serviceRunn
   const run = async (cmd, args) => {
     const line = [cmd, ...args].join(" ");
     calls.push(line);
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") {
       if (!orcaOk) return { ok: false, code: orcaCode, stdout: "", stderr: "orca closed" };
       return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots } }), stderr: "" };
@@ -170,7 +171,7 @@ test("connect Phase 1: exits 1 with one plain instruction when Orca is closed or
     }),
     1,
   );
-  assert.match(io.text(), /Open Orca and create a bot, then run `seatlink connect` again\./);
+  assert.match(io.text(), /in a terminal inside Orca, where `orca` works\./);
 
   // Orca open with 0 bots
   io = makeTestIo();
@@ -271,11 +272,9 @@ test("connect happy path: creates 0600 key, v2 approval, auto-opens browser, pol
   assert.ok(run.calls.some((c) => c.includes("systemctl --user enable mupot-seatlink.service")));
   assert.equal(ticketCalls.length, 1);
 
-  // Honest handback probe: false -> off (wake-only pairing) + settings path + flight_control = 1
-  assert.match(io.text(), /Task handback: off \(wake-only pairing\)/);
-  assert.match(io.text(), /\/settings\/host-handback\/<company>/);
-  assert.match(io.text(), /flight_control = 1/);
-  assert.doesNotMatch(io.text(), /Task handback: on/);
+  // Handback off says nothing to the person, and no address with a placeholder is printed.
+  assert.doesNotMatch(io.text(), /handback|<company>|flight_control/i);
+  assert.match(io.text(), /✓ Alpha: ready, mail wakes it from now on/);
 });
 
 // ── 3. Flags: --no-open, headless, non-TTY, --no-wait, --json ────────────────────────────────
@@ -390,7 +389,8 @@ test("connect --plugin: omits headless daemon, prints plugin-path, and enforces 
   assert.equal(cfg1.serve_lock, true, "plugin mode enables serve_lock");
   assert.ok(!run1.calls.some((c) => c.includes("systemctl --user enable")), "plugin mode does not install systemd service");
   assert.ok(io1.text().includes(pluginDir), "prints seatlink plugin-path");
-  assert.match(io1.text(), /Task handback: off \(wake-only pairing\)/);
+  assert.doesNotMatch(io1.text(), /handback/i);
+  assert.equal(io1.out.at(-1), "Done. Now add the plugin path above in Orca → Settings → Plugins.");
 
   // Case B: live headless daemon holds serve.lock -> --plugin refuses (single-server invariant)
   const home2 = tmp();
@@ -527,8 +527,8 @@ test("connect Phase 6: --verify never claims Wake verified without proof; handba
     0,
     io1.text(),
   );
-  assert.match(io1.text(), /Task handback: on/);
-  assert.doesNotMatch(io1.text(), /Task handback: off/);
+  assert.equal(io1.out.filter((l) => /handback/i.test(l)).length, 1);
+  assert.match(io1.text(), /Task handback is on for Alpha\./);
   assert.doesNotMatch(io1.text(), /Wake verified/i, "must NEVER claim Wake verified without actual proof");
   assert.match(io1.text(), /untested/);
 
@@ -791,6 +791,8 @@ test("connect with > 16 unapproved bots (17 bots): waits only for the sent 16-bo
               handback: false,
             });
           }
+          // What the service writes once it has started.
+          fs.writeFileSync(path.join(home, "state", "service-status.json"), JSON.stringify({ version: "x", at: new Date().toISOString(), seats: seventeenBots.slice(0, 16).map((b) => ({ seat: b.name.toLowerCase(), transport: "open" })) }));
         }
       },
     }),

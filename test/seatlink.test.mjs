@@ -186,6 +186,19 @@ test("a seat with no registered terminal keeps its mail pending", async () => {
   assert.equal(seat.queue.size, 1);
 });
 
+test("a permission that ends while the pane is asked if it is idle types nothing", async () => {
+  const orca = fakeOrca();
+  const { seat, receipts } = makeSeat({ orca });
+  orca.isIdle = async () => {
+    seat.setTransport("refused:revoked:grant_revoked");
+    return true;
+  };
+  seat.onHints(hints(1));
+  await seat.chain;
+  assert.equal(orca.calls.filter((c) => c[0] === "send").length, 0);
+  assert.equal(receipts.filter((r) => r.kind === "notified").length, 0);
+});
+
 test("SSE parser: data frames parsed, comment pings dropped, partial frame kept", () => {
   const initial = { type: "initial", since: 5, messages: [msg(4), msg(5)] };
   const buf = `data: ${JSON.stringify(initial)}\n\n: ping\n\ndata: {"type":"message","message":{"id":"m6","seq":6}}\n\ndata: {"type":"mess`;

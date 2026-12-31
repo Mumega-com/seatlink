@@ -534,8 +534,8 @@ test("matchGrants: non-null orca_bot_id matches strictly by bot.id, survives ren
 
 // ── 4. lib/grant-watch.mjs: 5m continuous discovery, reconciliation + onChange, zero-grant discovery, stopped-bot rename protection ──
 
-test("continuous discovery: idle 5m polls make zero network calls; delta opens v2 add_bots, reconciles via whoami, and triggers onChange restart", async () => {
-  assert.equal(DISCOVERY_INTERVAL_MS, 5 * 60_000);
+test("continuous discovery: idle polls make zero network calls; delta opens v2 add_bots, reconciles via whoami, and triggers onChange restart", async () => {
+  assert.equal(DISCOVERY_INTERVAL_MS, 4 * 60_000);
 
   const k = freshKey();
   const cfg = makeConfig(k.file);
@@ -615,7 +615,7 @@ test("continuous discovery: idle 5m polls make zero network calls; delta opens v
   assert.deepEqual(discoveries, [{ ok: true, sigVersion: 2, ids: ["bot-beta"] }]);
   assert.ok(changedRes, "onChange restart callback invoked once newly approved bot reconciles");
   assert.deepEqual(changedRes.added.sort(), ["Alpha", "Beta"]);
-  assert.equal(srv.whoami.calls.length - whoamiCallsBefore, 2, "whoami polled only while add_bots approval was outstanding");
+  assert.equal(srv.whoami.calls.length - whoamiCallsBefore, 3, "one whoami when the new bot is seen, then the grant poll");
   assert.equal(logs.length, 1);
   assert.ok(!logs[0].includes(k.x), "public key is never logged");
   assert.ok(logs[0].includes(`${API}/computers/approve/creq_`));
@@ -657,7 +657,8 @@ test("continuous discovery: stopped or expired outstanding add_bots returns to i
     },
   });
   assert.deepEqual(slept1, [500, 50, 500, 500, 500], "returns to 5m idle interval once stopped bot clears pending approval");
-  assert.equal(srv1.calls.length + srv1.whoami.calls.length, callsAfterStop, "zero network calls after stopped bot cleared and renamed");
+  // Ticks 3 and 4 are looks with the ended bot here: it may be allowed again on its page, so whoami, and nothing else.
+  assert.equal(srv1.calls.length + srv1.whoami.calls.length, callsAfterStop + 2, "one whoami per look, no new request after stopped bot cleared and renamed");
 
   // Case B: outstanding add_bots request expires -> no network until the next idle tick, then asked again
   let clock = Date.now();
@@ -812,6 +813,7 @@ test("doctor and init: include orca_bot_id in unmatched diagnostic output when p
   const srv = approvalServer({ tenant: TENANT, publicOrigin: API, registered: { [x]: HOST_ID } });
   srv.whoami.grant(HOST_ID, { agent_id: AGENT_ALPHA, slug: "alpha", name: "Alpha", runtime: "claude", orca_bot_id: "bot-missing-99" });
   const run = async (cmd, args) => {
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: [{ id: "bot-other", name: "Alpha", agent: "claude", paused: false }] } }), stderr: "" };
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
     if (args.join(" ").startsWith("--user show -p LoadState")) return { ok: true, code: 0, stdout: "not-found\n", stderr: "" };
@@ -908,7 +910,7 @@ test("stopped-bot rename protection: renaming a stopped local bot (by orca_bot_i
       }
     },
   });
-  assert.equal(srv.calls.length + srv.whoami.calls.length, callsAfterStart, "zero network calls after renaming stopped local bots");
+  assert.equal(srv.calls.length + srv.whoami.calls.length, callsAfterStart + 2, "two looks, one whoami each, no request after renaming stopped local bots");
 });
 
 test("continuous discovery: auto-falls back to v1 when server rejects v2 on add_bots", async () => {
@@ -1019,7 +1021,7 @@ test("P2-a: watchGrants recovers and reconciles already-ungranted local bots acr
     },
   });
   assert.deepEqual(slept2, [500, 500, 500], "after non-retryable refusal, stays on 5m idle timer");
-  assert.equal(srv2.calls.length + srv2.whoami.calls.length, callsAfterFirstSleep, "zero network calls in idle steady state after refusal");
+  assert.equal(srv2.calls.length + srv2.whoami.calls.length, callsAfterFirstSleep + 2, "after the refusal: one whoami per look, no further request");
 });
 
 test("P2-b: bound orca_bot_id conflict never offers unrelated local bots in matchGrants or interactive seatlink init", async () => {
@@ -1052,6 +1054,7 @@ test("P2-b: bound orca_bot_id conflict never offers unrelated local bots in matc
   for (const g of granted) srv.whoami.grant(HOST_ID, g);
 
   const run = async (cmd, args) => {
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots: localBots } }), stderr: "" };
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
     return { ok: true, code: 0, stdout: "", stderr: "" };
