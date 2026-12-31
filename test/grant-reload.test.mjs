@@ -600,7 +600,7 @@ test("a lost 'superseded' frame: the old socket still never asks for the moved a
   await fx.svc.stop();
 });
 
-// ── acceptance (item 728, Viamar): live mail after the backlog still wakes an idle agent ────────
+// ── acceptance: live mail after the backlog still wakes an idle agent ────────
 
 const quick = (spec) => ({ ...spec, mail_debounce_ms: 0 });
 
