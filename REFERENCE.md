@@ -1,4 +1,4 @@
-# mupot-seatlink for Orca (`mumega.mupot-seatlink` 0.3.0)
+# mupot-seatlink for Orca (`mumega.mupot-seatlink` 0.3.1)
 
 Wake an existing background Orca agent when Mupot mail arrives. The default is
 **Option B: harness OAuth for MCP, signed host channel for wake**. Seatlink never
@@ -31,7 +31,9 @@ is set up by hand:
 
 1. In that terminal's harness, sign in to mupot as the seat's agent (the harness owns the
    sign-in) and check it with `boot_context`.
-2. Have your admin grant this host the agent (`seat_event_grant`), as for a bot.
+2. Allow this computer to wake the agent, as for a bot: on its page in mupot press **Set up wake**,
+   then **Confirm** (you can for a bot and a computer you own). On an older mupot, or for somebody
+   else's agent, an admin or the team's lead grants it (`seat_event_grant`).
 3. Bind the terminal: `orca terminal list --json` gives its handle, then
    `node bin/fleet.mjs adopt FLEET --seat SEAT --terminal HANDLE`.
 4. Set the seat's `enabled` to `true` and its fleet's `mode` to `"live"`, then restart the
@@ -58,7 +60,7 @@ optional since 0.2.2: without it, seatlink asks mupot which host agent holds its
 key (`POST /api/fleet/events/whoami`, signed
 `seat-events-whoami:v1 \n tenant \n x \n ts \n nonce`; mupot#2582) on service
 start (in memory; waits as `waiting:approval`, asking again after 1 min,
-doubling to every 10 min, until an admin registers the key), on `doctor`, and on
+doubling to every 4 min, until an admin registers the key), on `doctor`, and on
 `init` (which saves it). A configured `host_agent_id` is used as is.
 The same answer lists the agents the host is granted (`granted`: agent id, slug,
 name, runtime label). `init` and the headless runner map each to a local Orca bot
@@ -68,10 +70,15 @@ never guessed). The runner adds those seats in memory to the `seatlink init`
 fleet only, and exits 76 to be restarted when newly approved bots appear while
 it waits (systemd `Restart=on-failure`, launchd `SuccessfulExit: false`).
 
-A later bot needs no command. The service looks at Orca's bot list every 5 minutes, without any
-request to mupot; a bot it has not seen and does not wake is put in an approval request (at most 16),
-whose link goes to the log. While a request is open the service asks `whoami` (after 1 min, doubling
-to every 10 min) and restarts once the bot is granted. The Orca plugin does none of this.
+A later bot needs no command. The service looks at Orca's bot list every 4 minutes. While a bot there
+is not woken (and is not paused or switched off) it asks `whoami` once per look, so a bot allowed on
+its page starts within 5 minutes; with every bot woken it sends mupot nothing. A bot it has not seen
+and mupot does not allow is put in an approval request (at most 16), whose link goes to the log. While
+a request is open `whoami` is asked after 1, 2 and 4 min, then every 4 min. The service restarts to
+start a newly allowed bot, also one that was ended and allowed again. A seat the channel turned away
+although `whoami` lists its agent at two looks in a row is tried again the same way, by a restart, once
+the service has run for 60 minutes: at most one such restart an hour, with one log line. The Orca plugin
+does none of this.
 
 ### `grant_reload`: new grants without a restart (off by default)
 
@@ -157,6 +164,22 @@ are not touched, and keys set by hand on the managed fleet stay. A fleet with th
 host name. `stopped_seats` (`[{agent_id, bot_id, bot_name}]`) on the fleet holds the seats whose
 agent was stopped in mupot, so that the same bot is not asked for again; an entry goes when mupot
 grants the agent again.
+
+A seat that is in the config but that mupot refuses as `not_granted` (and does not list as granted or
+stopped) counts as a bot that is not woken yet. The service asks for it with that seat's agent, under
+the same limits as for a new bot, and `connect` does the same. When it is approved the service starts
+again and the seat that is there is used; the file is not rewritten. Not asked for: `grant_revoked`,
+`held_by_other_host`, a switched-off, paused or stopped bot, and a seat that only watches.
+`held_by_other_host` is left out only when mupot says so. mupot can also answer `not_granted` for a
+bot that was moved to another computer: then it is asked for once a day, and nothing is taken from the
+other computer.
+
+To stop waking one bot, press **End the wake** on its page in mupot. You can do that for a bot you
+allowed yourself (on an older mupot, only an admin or the team's lead); for others, an admin or the
+lead of the bot's team. To do it on this computer
+instead, set `"enabled": false` on its seat in the managed fleet and run `seatlink service restart`.
+A bot the running service picked up by itself has no seat in the file yet: run `seatlink connect`
+first, which writes one.
 
 ## Event and seat mapping
 

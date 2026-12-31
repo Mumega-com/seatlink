@@ -9,14 +9,16 @@ quietly in the background on your computer, so a bot does not have to keep check
 **You need:**
 
 - a **Mac or Linux** computer;
-- **Node 22 or later** (`node --version` shows it);
-- **Orca**, open, with a bot (`orca bot list` shows it in your terminal);
+- **Node 22 or later, with npm** (`node --version` shows it; npm comes with Node, and Seatlink needs it);
+- **Orca**, open, with a bot (`orca bot list` shows it; on some computers that works only in a
+  terminal inside Orca, so paste the line there). If your computer has another program named
+  `orca`, such as the GNOME screen reader, use a terminal inside Orca;
 - that bot **signed in to mupot**, as an agent with **the same name** as the bot.
 
 **Paste this line into a terminal:**
 
 ```sh
-curl -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/install.sh | sh
+curl --proto '=https' -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/install.sh | sh
 ```
 
 **Then:**
@@ -24,7 +26,8 @@ curl -fsSL https://github.com/Mumega-com/seatlink/releases/latest/download/insta
 1. You have pasted the line. It installs Seatlink for your user (no sudo) and starts to connect.
 2. A page opens in your browser. **Sign in** to mupot.
 3. **Compare the code** on the page with the code in your terminal. If they differ, stop.
-4. Press **Approve**.
+4. Press **Approve**. The page lets you approve bots that are yours; for another person's bot, send
+   them the link.
 
 No page opened (a server, or an SSH session)? Open the link from your terminal in any browser.
 
@@ -39,9 +42,11 @@ It says `Not approved:` and a bot's name? Sign that bot in to mupot under the sa
 **One more bot.** You type nothing on the computer.
 
 1. Create the bot in Orca and sign it in to mupot, with the same name.
-2. Seatlink asks mupot for it within about 5 minutes. mupot sends you no notice of this.
-3. In mupot, open the bot's page, press **Set up wake**, then **Confirm** (sign in again if asked).
-4. The bot is woken within about 10 minutes. **Test wake** on the same page proves it.
+2. Seatlink asks mupot for it within about 4 minutes. mupot sends you no notice of this.
+3. In mupot, open the bot's page, press **Set up wake**, then **Confirm: wake \<bot> on \<computer>**
+   (sign in again if asked).
+4. The bot is woken within about 5 minutes. **Test wake** on the same page proves it. If the
+   connection for a bot was turned away for a moment, Seatlink tries again by itself within the hour.
 
 **Stop or remove it.**
 
@@ -50,9 +55,11 @@ seatlink uninstall
 ```
 
 It prints the commands that stop the background service and the command that removes the program.
-Run them. In mupot, ask your admin to remove this computer's wake grants and key. To stop waking one
-bot only, set `"enabled": false` on its seat in `~/.config/orca-seatlink/fleets.json`, then run
-`seatlink service restart`.
+Run them. In mupot, end the waking of your own bots on the bots' pages, and ask an admin to remove this computer's key.
+
+To stop waking **one bot** only, open the bot's page in mupot and press **End the wake**. You can do
+that for a bot you allowed yourself (on an older mupot, only an admin or the team's lead); for others,
+an admin or the lead of the bot's team. It works for every bot, also one you added later.
 
 If your terminal says `seatlink: not found`, the install line told you what to add to your shell's
 start-up file. Until then, type `~/.local/bin/seatlink`.
@@ -81,6 +88,9 @@ seatlink update --check       # is a newer one out? (doctor tells you too)
 seatlink update               # install it and restart the background service
 ```
 
+If the new version cannot be started, `update` puts the old one back and its last lines say whether
+bots are being woken. When they are not: `seatlink service restart`.
+
 Pasting the install line again does the same. Coming from 0.2.x, first read "Before you update" in
 [CHANGELOG.md](CHANGELOG.md).
 
@@ -95,13 +105,16 @@ repository's maintainers and GitHub. `seatlink update --file ./mupot-seatlink-X.
 Everything is signed with this computer's key.
 
 - **To ask for approval:** this computer's name, and the names and Orca ids of bots on it that are
-  not woken yet. Paused bots (unless every bot is paused), bots switched off in your config and bots
+  not woken yet (with the agent id, for a bot your config already names an agent for). Paused bots (unless every bot is paused), bots switched off in your config and bots
   it knows you stopped are left out. At most 16 in one request. Before the computer is approved, these are the bots it is set up
   for, or all of them.
 - **When:** when you run `seatlink connect`, `seatlink init` or `seatlink doctor`, and **later by
-  the background service, by itself**: when it finds a new bot (it looks every 5 minutes, on your
+  the background service, by itself**: when it finds a new bot (it looks every 4 minutes, on your
   computer), and again when a request has run out (24 hours). If Orca is not running, nothing is
   sent.
+- **While a bot on this computer is not woken** (and is not paused or switched off), the service also
+  asks mupot every 4 minutes which agents this computer may wake. That question names no bot. A
+  computer without any allowed bot asks every four minutes too.
 - **To hear about mail:** this computer's id, the ids of the agents it serves, and Seatlink's
   version. mupot answers with "agent X has new mail". Seatlink is not sent the text.
 
@@ -112,10 +125,10 @@ In the Orca plugin mode, nothing asks by itself: you press "Connect this compute
 To check the package yourself before anything runs:
 
 ```sh
-curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.3.0/mupot-seatlink-0.3.0.tgz
-curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.3.0/mupot-seatlink-0.3.0.tgz.sha256
-shasum -a 256 -c mupot-seatlink-0.3.0.tgz.sha256     # must print: mupot-seatlink-0.3.0.tgz: OK
-npm install -g --ignore-scripts ./mupot-seatlink-0.3.0.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.3.1/mupot-seatlink-0.3.1.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.3.1/mupot-seatlink-0.3.1.tgz.sha256
+shasum -a 256 -c mupot-seatlink-0.3.1.tgz.sha256     # must print: mupot-seatlink-0.3.1.tgz: OK
+npm install -g --ignore-scripts ./mupot-seatlink-0.3.1.tgz
 seatlink connect
 ```
 
@@ -130,8 +143,9 @@ after you log out.
 
 ## Set up question by question (`seatlink init`)
 
-`seatlink connect` is enough for a bot whose name matches its agent. Use `seatlink init` to choose
-which Orca bot is which agent, or when your mupot has no approval link:
+`seatlink connect` is enough for a bot whose name matches its agent. Use `seatlink init` to say which
+Orca bot is which agent, or when your mupot has no approval link. It does not ask again about a bot
+that has a seat already; it keeps that seat.
 
 ```sh
 seatlink init
@@ -141,7 +155,7 @@ It asks a few questions; press Enter to keep the suggested answer. It saves your
 the background service, which waits until mupot has approved the computer.
 It prints the approval link with these words:
 
-> Open this link and sign in to approve this computer. If you can't approve it, send the link to your company's admin.
+> Open this link and sign in to approve this computer. If you can't approve it, send the link to the bot's owner or to an admin of their team.
 
 ## An older mupot, without a link
 
@@ -158,14 +172,16 @@ Once for your computer, from their own mupot sign-in:
 3. Approves **one grant per bot**: "let this host hear about this agent's mail".
 
 A grant lets your computer hear "you have mail". It cannot read, send or delete mail. If a bot asks
-for its grant itself, mupot sends the bot's human an approval card instead. The notes list the exact
+for its grant itself, mupot gives the bot a link for its person. The notes list the exact
 calls. Seatlink then finds your host by itself. If such a mupot later cannot take a request for a new
 bot, your admin grants it and you run `seatlink connect` once.
 
 The link you approve yourself works for 24 hours, and the background service makes a new one when it
-runs out. You can approve your computer for bots that are yours; for other people's bots, send them
-or your admin the link. It holds nothing secret. Seatlink shows a link only on your mupot's own
-address.
+runs out. You can approve your computer for bots that are yours. On a computer that is not approved
+yet, for other people's bots, send them or an admin of their team the link. On a computer that is
+approved already, only its owner can open the link; for somebody else's bot, an admin or the lead of
+the bot's team allows it in mupot. The link holds nothing secret. Seatlink shows a link only on your
+mupot's own address.
 
 ## The Orca plugin instead of the background service
 
@@ -196,7 +212,7 @@ without a confirmation and the log says why. See REFERENCE.md "Wake test confirm
 | `Could not check for a newer seatlink (unreachable)` | Seatlink can't reach GitHub. Check your internet connection and try again. |
 | `Could not check for a newer seatlink (rate_limited)` | GitHub limits how often one network may ask. Try again in an hour. |
 | `mupot does not accept this computer's key yet` | Your admin hasn't registered your key. Send them the enrollment request again. |
-| `mupot has no wake grant for this bot` | Your admin (or your human, via the card) approves the grant for that bot. |
+| `mupot has no wake grant for this bot` | Open the bot's page in mupot, press **Set up wake**, then **Confirm**. Whoever owns the bot and this computer can do that. On an older mupot, or for somebody else's bot, an admin or the team's lead does it. |
 | `The background service is not installed` | `seatlink service install` |
 | `Another seatlink already serves this machine` | Only one seatlink per computer. Keep that one or stop it first. |
 | `Orca bot X is paused` | Unpause it in Orca. |

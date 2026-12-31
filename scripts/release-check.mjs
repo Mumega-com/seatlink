@@ -21,6 +21,7 @@ const pkg = JSON.parse(read("package.json"));
 const plugin = JSON.parse(read("orca-plugin.json"));
 const problems = [];
 const v = pkg.version;
+let notes = "";
 if (plugin.version !== v) problems.push(`orca-plugin.json says ${plugin.version}, package.json says ${v}`);
 if (!opts.unreleased) {
   if (execFileSync("git", ["tag", "-l", `v${v}`], { cwd: root, encoding: "utf8" }).trim()) problems.push(`${v} is released already (git tag v${v}); set the next version`);
@@ -29,6 +30,12 @@ if (!opts.unreleased) {
   if (!changelog.split("\n").some((l) => l.startsWith(`## [${v}]`))) problems.push(`CHANGELOG.md has no section for ${v}`);
   else if (top?.[1] !== v) problems.push(`CHANGELOG.md's first entry is ${top?.[1] ?? "missing"}, not ${v}`);
   else if (!/^\d{4}-\d{2}-\d{2}$/.test(top[2].trim())) problems.push(`CHANGELOG.md's ${v} entry is dated "${top[2]}"; put the release date (YYYY-MM-DD)`);
+  // What the GitHub release will say: the lines of this version's section.
+  const lines = changelog.split("\n");
+  const from = lines.findIndex((l) => l.startsWith(`## [${v}]`));
+  const to = lines.findIndex((l, i) => i > from && l.startsWith("## ["));
+  notes = from < 0 ? "" : lines.slice(from + 1, to < 0 ? undefined : to).join("\n").trim();
+  if (from >= 0 && !notes) problems.push(`CHANGELOG.md's ${v} entry has no notes`);
 }
 // npm <= 10 prints an array, npm 11+ an object keyed by package name.
 const packed = JSON.parse(execFileSync("npm", ["pack", "--dry-run", "--json"], { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }));
@@ -59,6 +66,8 @@ if (inside !== v) problems.push(`${name} holds version ${inside ?? "(unreadable)
 execFileSync("sh", ["-n", install]);
 if (problems.length) giveUp();
 
+const notesFile = path.join(out, "notes.md");
+if (!opts.unreleased) fs.writeFileSync(notesFile, `${notes}\n`);
 const at = (f) => path.relative(root, f);
 if (opts.unreleased) {
   console.log(`Not a release: the other checks pass for ${v} (${files.length} files). Made ${at(tgz)}, ${at(tgz)}.sha256 and ${at(install)} to look at.`);
@@ -67,6 +76,6 @@ if (opts.unreleased) {
 
   git tag -a v${v} -m "seatlink ${v}"
   git push origin v${v}
-  gh release create v${v} ${at(tgz)} ${at(tgz)}.sha256 ${at(install)} -R Mumega-com/seatlink --title "seatlink ${v}" --notes-file <(awk '/^## \\[${v.replace(/\./g, "\\\\.")}\\]/{f=1;next} /^## \\[/{f=0} f' CHANGELOG.md)
+  gh release create v${v} ${at(tgz)} ${at(tgz)}.sha256 ${at(install)} -R Mumega-com/seatlink --title "seatlink ${v}" --notes-file ${at(notesFile)}
 `);
 }

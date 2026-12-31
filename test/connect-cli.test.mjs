@@ -39,6 +39,7 @@ function fakeRun({ bots = DEFAULT_BOTS, orcaOk = true, orcaCode = 0, serviceRunn
   const run = async (cmd, args) => {
     const line = [cmd, ...args].join(" ");
     calls.push(line);
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") {
       if (!orcaOk) return { ok: false, code: orcaCode, stdout: "", stderr: "orca closed" };
       return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots } }), stderr: "" };
@@ -170,7 +171,7 @@ test("connect Phase 1: exits 1 with one plain instruction when Orca is closed or
     }),
     1,
   );
-  assert.match(io.text(), /Open Orca and create a bot, then run `seatlink connect` again\./);
+  assert.match(io.text(), /in a terminal inside Orca, where `orca` works\./);
 
   // Orca open with 0 bots
   io = makeTestIo();
@@ -790,6 +791,8 @@ test("connect with > 16 unapproved bots (17 bots): waits only for the sent 16-bo
               handback: false,
             });
           }
+          // What the service writes once it has started.
+          fs.writeFileSync(path.join(home, "state", "service-status.json"), JSON.stringify({ version: "x", at: new Date().toISOString(), seats: seventeenBots.slice(0, 16).map((b) => ({ seat: b.name.toLowerCase(), transport: "open" })) }));
         }
       },
     }),

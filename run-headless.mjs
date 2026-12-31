@@ -25,9 +25,10 @@ import { clampFlightTick } from "./lib/flights.mjs";
 import { LOG_FILE, appendLine, loadConfig } from "./lib/state.mjs";
 import { makeServeLock, guardServe, serveLockEnabled } from "./lib/serve-lock.mjs";
 import { makeHealthWriter } from "./lib/health.mjs";
-import { currentVersion, runCommand } from "./lib/setup/version.mjs";
+import { currentVersion } from "./lib/setup/version.mjs";
 import { listBots } from "./lib/setup/init.mjs";
 import { resolveOrcaCli } from "./lib/orca.mjs";
+import { makeOrcaGate } from "./lib/orca-gate.mjs";
 import { thisHost } from "./lib/state.mjs";
 import { loadHostKey } from "./lib/channel.mjs";
 import { abortableSleep } from "./lib/mupot.mjs";
@@ -36,6 +37,9 @@ import { hasManagedFleet, resolveGrantedSeats, watchGrants, describe as describe
 import { grantReloadEnabled, watchGrantReload } from "./lib/grant-reload.mjs";
 const log = (m) => { const l = `[${new Date().toISOString()}] ${m}`; console.log(l); try { appendLine(LOG_FILE, l); } catch {} };
 const fileConfig = loadConfig();
+// Nothing is started with an `orca` that has not answered like Orca (lib/orca-gate.mjs).
+const gate = makeOrcaGate({ cli: resolveOrcaCli({ pathFirst: true }), log });
+const orcaBots = () => listBots({ run: gate.run, orcaCli: "orca" });
 // The fleet `seatlink init` manages gains, in memory, a seat per approved bot (lib/grant-watch.mjs).
 let config = fileConfig;
 // "grant_reload": true (off by default): grants are picked up while running, by explicit bot mapping
@@ -76,7 +80,7 @@ if (lock) {
 function serve() {
   const host = thisHost();
   if (!hasManagedFleet(fileConfig, host)) return startServing(null, null);
-  const grantDeps = { host, fetchImpl: fetch, approvals: createApprovalCache(), reasonLog: makeApprovalReasonLog(log), listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }) };
+  const grantDeps = { host, fetchImpl: fetch, approvals: createApprovalCache(), reasonLog: makeApprovalReasonLog(log), listBots: orcaBots };
   // The approval link is asked for in the background: serving never waits for it.
   return resolveGrantedSeats({ config: fileConfig, ...grantDeps, deferApproval: true, explicit: reload }).then(
     (granted) => {
@@ -99,23 +103,33 @@ function serve() {
 }
 
 function startServing(granted, grantDeps) {
-  const orca = makeOrca();
+  const orca = makeOrca({ exec: gate.exec });
   // The runner has always read the neutral roster path, so it takes no older fallback (legacy: false).
   const HERDR_ROSTER = resolveHerdrSeatsFile({ config, log, legacy: false });
   const notifyOperator = makeOperatorNotifier({ script: resolveNotifyScript({ config, log }) });
   const approvals = grantDeps?.approvals ?? createApprovalCache();
-  service = createSeatlink({ config, orca, log, approvals, listBots: () => listBots({ run: runCommand, orcaCli: resolveOrcaCli() }), herdrUuids: () => herdrServedUuids(HERDR_ROSTER), alerter: makeAlerter({ log, notify: notifyOperator }), ...(lock ? { fence: () => lock.verify() } : {}) });
+  service = createSeatlink({ config, orca, log, approvals, listBots: orcaBots, herdrUuids: () => herdrServedUuids(HERDR_ROSTER), alerter: makeAlerter({ log, notify: notifyOperator }), ...(lock ? { fence: () => lock.verify() } : {}) });
   const registry = makeRegistry({ orca });
   // service-status.json for `seatlink doctor` (lib/health.mjs): local, no secrets, written only
   // while this runner serves (not while fenced) and at most once a minute unless a seat changed.
-  const health = makeHealthWriter({ service, version: currentVersion() });
+  const health = makeHealthWriter({ service, version: currentVersion(), problem: gate.problem });
   const writeHealth = () => { try { if (!fenced()) health.tick(); } catch (e) { log(`status snapshot not written: ${e.code ?? e.message}`); } };
-  service.start().then(writeHealth, (e) => { log(`start failed: ${e.message}`); process.exit(1); });
+  // `seatlink connect` waits a few seconds for this report to say that a stream is open: for the
+  // first 30 s it is looked at every 2 s (still written only when something changed).
+  const watchStart = () => {
+    let looks = 0;
+    const timer = setInterval(() => {
+      if (!stopping) writeHealth();
+      if (stopping || ++looks >= 15) clearInterval(timer);
+    }, 2000);
+    timer?.unref?.();
+  };
+  service.start().then(() => { writeHealth(); watchStart(); }, (e) => { log(`start failed: ${e.message}`); process.exit(1); });
   const api = config.mupot_api_url || "https://mupot.mumega.com";
   // Slice 2 (off per seat/fleet unless status_report:true): terminal state recorded locally, never sent to mupot. status_interval_ms >= 300000 enables the
   // periodic probe of idle seats; unset or 0 reports only from probes that already run.
   const status = { reporter: makeStatusReporter({ log }), intervalMs: clampStatusInterval(config.status_interval_ms) };
-  setInterval(() => { if (!fenced()) { probeSeats({ service, registry, orca, log, status }); writeHealth(); } }, 20000);
+  setInterval(() => { if (!fenced()) { void gate.orca(); probeSeats({ service, registry, orca, log, status }); writeHealth(); } }, 20000);
 
   // Slice 1 (off unless orca_mail_bridge:true on the fleet or seat). Live seats only send.
   // Fenced at pass entry only: not mid-pass, not drained on stop.
@@ -203,9 +217,10 @@ function startServing(granted, grantDeps) {
     const stopWatch = new AbortController();
     watchGrants({
       config: fileConfig, current: granted, ...grantDeps, log, signal: stopWatch.signal, sleep: abortableSleep,
+      transports: () => new Map([...service.seats.values()].map((s) => [s.agent, s.transport])),
       onChange: async (res) => {
         if (fenced()) return;
-        log(`mupot approved ${res.added.length ? res.added.join(", ") : "new bots"}: restarting to wake them`);
+        log(res.why ?? `mupot approved ${res.added.length ? res.added.join(", ") : "new bots"}: restarting to wake them`);
         stopping = true;
         await service?.stop();
         process.exit(RESTART_CODE); // the systemd unit and the LaunchAgent restart a non-zero exit

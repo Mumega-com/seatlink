@@ -31,6 +31,7 @@ function fakeRun({ bots = BOTS, extra = {} } = {}) {
   const run = async (cmd, args) => {
     const line = [cmd, ...args].join(" ");
     calls.push(line);
+    if (args.at(-1) === "--help") return { ok: true, code: 0, stdout: "Usage: orca bot list [--json]", stderr: "" };
     if (args[0] === "bot" && args[1] === "list") return { ok: true, code: 0, stdout: JSON.stringify({ ok: true, result: { bots } }), stderr: "" };
     for (const [k, v] of Object.entries(extra)) if (line.startsWith(k)) return { ok: true, code: 0, stdout: "", stderr: "", ...v };
     if (cmd === "pgrep") return { ok: false, code: 1, stdout: "", stderr: "" };
@@ -229,6 +230,7 @@ test("init says plainly when Orca is not reachable", async () => {
   const run = async () => ({ ok: false, code: "ENOENT", stdout: "", stderr: "" });
   assert.equal(await main(["init", "--yes"], { io, ...deps(home, { run }) }), 1);
   assert.match(io.text(), /orca command was not found/);
+  assert.match(io.text(), /in a terminal inside Orca, where `orca` works/);
   assert.match(io.text(), /Who acts: you/);
 });
 
@@ -266,7 +268,8 @@ test("doctor: per bot — Orca, sign-in, granted, stream, last wake — and each
   const code = await main(["doctor"], { io, ...deps(home, { run: svcRun(), fetchImpl }) });
   const out = io.text();
   assert.equal(code, 1, out);
-  assert.equal(seen.length, 1, "one signed ticket request per host identity");
+  assert.equal(seen.length, 2, "one signed ticket request per host identity, and whoami once since a bot was turned away");
+  assert.match(seen[1].url, /\/whoami$/);
   assert.equal(seen[0].url, "https://mupot.test/api/fleet/events/ticket");
   assert.equal(seen[0].redirect, "manual");
   assert.equal(seen[0].headers.Authorization, undefined, "no bearer is ever sent");
@@ -276,7 +279,7 @@ test("doctor: per bot — Orca, sign-in, granted, stream, last wake — and each
   assert.ok(!out.includes(JSON.parse(fs.readFileSync(kf, "utf8")).d), "the private key is never printed");
   assert.match(out, /Background service running \(pid 321\)/);
   assert.match(out, /Bot "Helper"[\s\S]*Orca knows this bot \(Helper\)[\s\S]*boot_context[\s\S]*✓ Granted[\s\S]*✓ Stream open[\s\S]*Last wake: .*\(2 min ago\)/);
-  assert.match(out, /Bot "Scout"[\s\S]*✗ mupot has no wake grant[\s\S]*seat_event_grant[\s\S]*Who acts: your admin \(or your human approves a card\)[\s\S]*✗ Stream not open \(refused:not_granted\)/);
+  assert.match(out, /Bot "Scout"[\s\S]*✗ mupot has no wake grant[\s\S]*press Set up wake, then Confirm[\s\S]*Who acts: the bot's owner[\s\S]*✗ Stream not open \(refused:not_granted\)/);
   assert.match(out, /2 things need attention/);
 });
 
@@ -494,4 +497,14 @@ test("doctor: a pending stream in the first half minute is a start, not a fault;
       assert.match(io.text(), /✗ Stream not open \(pending\)/);
     }
   }
+});
+
+test("doctor: a bot ended and allowed again is said to start by itself, with no restart asked for", async () => {
+  const { home, state } = guest();
+  fs.writeFileSync(path.join(state, "service-status.json"), JSON.stringify({ at: new Date().toISOString(), seats: [{ seat: "helper", transport: "open" }, { seat: "scout", transport: "refused:revoked:grant_revoked" }] }));
+  const fetchImpl = async (url) => (String(url).endsWith("/api/fleet/events/ticket") ? new Response(JSON.stringify({ ticket: "t", agents: [A, B], refused: [] }), { status: 200, headers: { "content-type": "application/json" } }) : new Response("[]", { status: 200, headers: { "content-type": "application/json" } }));
+  const io = makeTestIo();
+  await main(["doctor"], { io, ...deps(home, { run: svcRun(), fetchImpl }) });
+  assert.match(io.text(), /Bot "Scout"[\s\S]*Stream: allowed in mupot again; the background service starts it within five minutes\./);
+  assert.doesNotMatch(io.text(), /seatlink service restart/);
 });

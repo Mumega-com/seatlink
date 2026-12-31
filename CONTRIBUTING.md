@@ -127,11 +127,11 @@ git switch main && git pull
 npm test
 npm run release:check      # refuses on any mismatch, makes dist/, then prints the commands below
 git tag -a vX.Y.Z -m "seatlink X.Y.Z" && git push origin vX.Y.Z
-gh release create vX.Y.Z dist/mupot-seatlink-X.Y.Z.tgz dist/mupot-seatlink-X.Y.Z.tgz.sha256 dist/install.sh ...
+gh release create vX.Y.Z dist/mupot-seatlink-X.Y.Z.tgz dist/mupot-seatlink-X.Y.Z.tgz.sha256 dist/install.sh ... --notes-file dist/notes.md
 ```
 
 `release:check` fails when the version has a git tag already (fetch the tags first) or has no
-CHANGELOG section. Between releases, `npm run release:check -- --unreleased` checks everything else
+CHANGELOG section, or a section with nothing in it. Between releases, `npm run release:check -- --unreleased` checks everything else
 and prints no command to publish.
 
 The release must carry all three files of `dist/`: the package, its `.sha256` and `install.sh`.

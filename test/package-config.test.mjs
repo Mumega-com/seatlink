@@ -109,6 +109,12 @@ test("versions agree: package.json, orca-plugin.json and the top CHANGELOG entry
   const top = /^## \[(\d+\.\d+\.\d+)\]/m.exec(fs.readFileSync(path.join(ROOT, "CHANGELOG.md"), "utf8"))?.[1];
   assert.equal(plugin.version, pkg.version);
   assert.equal(top, pkg.version);
+  // The by-hand lines in README, the REFERENCE title and the file kept by an update say the same number.
+  for (const [file, pattern] of [["README.md", /(?:download\/v|mupot-seatlink-)(\d+\.\d+\.\d+)/g], ["REFERENCE.md", /^# .*`mumega\.mupot-seatlink` (\d+\.\d+\.\d+)\)/gm], ["CHANGELOG.md", /<name>\.before-(\d+\.\d+\.\d+)/g]]) {
+    const found = [...fs.readFileSync(path.join(ROOT, file), "utf8").matchAll(pattern)].map((m) => m[1]);
+    assert.ok(found.length, `${file} names the version`);
+    assert.deepEqual([...new Set(found)], [pkg.version], file);
+  }
   assert.equal(pkg.bin.seatlink, "cli/seatlink.mjs");
   assert.equal(pkg.license, "MIT");
   assert.match(fs.readFileSync(path.join(ROOT, "LICENSE"), "utf8"), /^MIT License\n\nCopyright \(c\) 2026 Mumega\n/);

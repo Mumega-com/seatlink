@@ -9,11 +9,12 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createSeatlink } from "../lib/service.mjs";
-import { openFleetChannel } from "../lib/channel.mjs";
+import { loadHostKey, openFleetChannel } from "../lib/channel.mjs";
 import { desiredSeats, planReload, reloadOnce, unwokenBots, watchGrantReload, grantReloadEnabled } from "../lib/grant-reload.mjs";
 import { resolveGrantedSeats, describe as describeRes, stillWaiting } from "../lib/grant-watch.mjs";
 import { whoamiByKey, parseGranted, publicXOf } from "../lib/host-identity.mjs";
 import { whoamiServer } from "./fixtures/whoami-server.mjs";
+import { approvalServer } from "./fixtures/approval-server.mjs";
 
 const TENANT = "mumega";
 const HOST_ID = "11111111-2222-4333-8444-555555555555";
@@ -839,4 +840,18 @@ test("a bot that is on in the managed fleet stays although another seat there fo
   assert.deepEqual(r.removed, [], fx.logs.join("\n"));
   assert.deepEqual([...fx.svc.seats.keys()], ["juniper"]);
   await fx.svc.stop();
+});
+
+test("at the start with grant_reload, a seat that only watches holds neither its bot nor its agent", async () => {
+  const srv = approvalServer({ tenant: TENANT, publicOrigin: "https://pot.example" });
+  srv.register(publicXOf(loadHostKey(KEY_FILE)), HOST_ID);
+  srv.whoami.grant(HOST_ID, grant(A1, "Alpha"));
+  for (const name of ["w", "alpha"]) {
+    const mine = { name: "f", managed_by: "seatlink init", host: "h", host_key_file: KEY_FILE, seats: [seatOf(A1, BOTS[0])] };
+    const watch = watching([{ ...seatOf(A1, BOTS[0]), seat: name }]);
+    const config = { mupot_tenant: TENANT, mupot_api_url: "https://pot.example", grant_reload: true, fleets: [watch, mine] };
+    const res = await resolveGrantedSeats({ config, host: "h", fetchImpl: srv.fetchImpl, listBots: async () => listed(), explicit: true });
+    assert.equal(res.state, "approved", res.reason);
+    assert.deepEqual(res.config.fleets[1].seats.map((s) => s.mupot_agent_id), [A1], name);
+  }
 });
