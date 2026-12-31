@@ -88,6 +88,9 @@ seatlink update --check       # is a newer one out? (doctor tells you too)
 seatlink update               # install it and restart the background service
 ```
 
+If the new version cannot be started, `update` puts the old one back and its last lines say whether
+bots are being woken. When they are not: `seatlink service restart`.
+
 Pasting the install line again does the same. Coming from 0.2.x, first read "Before you update" in
 [CHANGELOG.md](CHANGELOG.md).
 

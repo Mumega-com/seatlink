@@ -63,7 +63,7 @@ function machine() {
   const asked = [];
   const run = async (cmd, args, opts) => {
     if (path.basename(cmd) !== "orca") {
-      const stdout = args.includes("LoadState") ? (fs.existsSync(unit) ? "loaded\n" : "not-found\n") : args.includes("FragmentPath") ? `${unit}\n` : "";
+      const stdout = args.includes("LoadState") ? (fs.existsSync(unit) ? "loaded\n" : "not-found\n") : args.includes("FragmentPath") ? `${unit}\n` : args.includes("is-active") ? "active\n" : "";
       return { ok: cmd !== "pgrep", code: cmd === "pgrep" ? 1 : 0, stdout, stderr: "" };
     }
     asked.push({ cmd, opts });
@@ -76,7 +76,7 @@ function machine() {
   const install = (PATH, more = {}) => installService({ platform: "linux", home, uid: 1000, node: process.execPath, pluginDir: REPO, configFile: config, config: { serve: "headless", fleets: [] }, orcaCli: "orca", env: { PATH }, run, ...more });
   const cli = async (args, PATH) => {
     const io = makeTestIo();
-    const code = await main(args, { io, home, env: { HOME: home, PATH, ORCA_SEATLINK_HOST: "here" }, platform: "linux", uid: 1000, run, node: process.execPath, pluginDir: REPO, orcaCli: "orca", siblingConfig: "/nonexistent/fleets.json", stateDir: path.join(home, "state"), fetchImpl: async () => { throw new Error("no network in this test"); } });
+    const code = await main(args, { io, home, env: { HOME: home, PATH, ORCA_SEATLINK_HOST: "here" }, platform: "linux", uid: 1000, sleep: async () => {}, run, node: process.execPath, pluginDir: REPO, orcaCli: "orca", siblingConfig: "/nonexistent/fleets.json", stateDir: path.join(home, "state"), fetchImpl: async () => { throw new Error("no network in this test"); } });
     return { code, text: io.text() };
   };
   const pathLine = () => /^Environment="PATH=([^:"]*)/m.exec(fs.readFileSync(unit, "utf8"))[1];

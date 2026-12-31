@@ -12,7 +12,8 @@ if (!(major >= 22) || typeof globalThis.WebSocket !== "function") {
 }
 // `seatlink doctor | head` closes the pipe early: stop quietly instead of crashing.
 process.stdout.on("error", (e) => {
-  if (e.code === "EPIPE") process.exit(process.exitCode ?? 0);
+  // While a service is being started (it listens for Ctrl-C), a closed pipe must not end this.
+  if (e.code === "EPIPE") return process.listenerCount("SIGINT") ? undefined : process.exit(process.exitCode ?? 0);
   throw e;
 });
 const { main } = await import("../lib/setup/cli.mjs");

@@ -184,6 +184,14 @@ What can behave differently on a computer that works today:
   what readers may rely on. No file changes in this release.
 
 ### Fixed
+- **An update no longer leaves a Mac without its background service** (seen on a real Mac). macOS can
+  still be ending the old service when the new one is loaded, and then refuses it. Seatlink now waits
+  until the old one is gone and tries again, about half a minute in all; the first Ctrl-C there only
+  says what stopping would do. `seatlink service restart` also loads a service that is not loaded.
+- **An update whose new version cannot be started puts the old one back** and starts it, and its last
+  lines say whether bots are being woken. This holds for updates from 0.3.0 on; the update to 0.3.0
+  is done by the version you have now.
+- On Linux, `update` and `service restart` give a service that is still sending the time to stop.
 - **The background service finds `orca` wherever your terminal finds it.** With `orca` outside
   `/usr/local/bin`, `/opt/homebrew/bin` and `/usr/bin`, the service file had no folder for it, so a
   bot was approved and never woken.

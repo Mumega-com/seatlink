@@ -7,8 +7,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawnSync } from "node:child_process";
-import { compareSemver, currentVersion, newestRelease, installKind, latestRelease } from "../lib/setup/version.mjs";
+import { spawn, spawnSync } from "node:child_process";
+import { compareSemver, currentVersion, newestRelease, installKind, latestRelease, runCommand } from "../lib/setup/version.mjs";
 import { update } from "../lib/setup/update.mjs";
 import { renderSystemdUnit, renderLaunchdPlist, installService, uninstallService, serviceStatus, restartService, findOtherServers, checkPaths, servicePath, UNIT_NAME, LAUNCHD_LABEL, serviceProgram, serviceConfigFile } from "../lib/setup/service-install.mjs";
 import { makeTestIo } from "../lib/setup/io.mjs";
@@ -210,7 +210,8 @@ test("update: a failed npm install leaves the running version alone and says so"
 // The service manager positively says our job is not loaded.
 const ABSENT_LINUX = { "systemctl --user show -p LoadState": { stdout: "not-found\n" } };
 const ABSENT_MAC = { "launchctl print": { ok: false, code: 113, stderr: 'Bad request.\nCould not find service "com.mumega.mupot-seatlink" in domain for user gui: 501\n' } };
-const LOADED_FROM = (file) => ({ "systemctl --user show -p LoadState": { stdout: "loaded\n" }, "systemctl --user show -p FragmentPath": { stdout: file + "\n" } });
+const RUNNING = { "systemctl --user is-active": { stdout: "active\n" } };
+const LOADED_FROM = (file) => ({ "systemctl --user show -p LoadState": { stdout: "loaded\n" }, "systemctl --user show -p FragmentPath": { stdout: file + "\n" }, ...RUNNING });
 
 const PATHS = { node: "/usr/bin/node", pluginDir: "/opt/sl/orca-plugin/mupot-seatlink", configFile: "/home/g/.config/orca-seatlink/fleets.json", env: {}, pathEnv: "/home/g/.config/orca/cli/bin:/usr/bin:/bin" };
 
@@ -521,8 +522,8 @@ test("an update writes the service file anew and keeps the config place and your
   fs.writeFileSync(usual, headless("usual"));
   const unit = personUnit(home, mine);
   const io = makeTestIo();
-  const active = { ...ABSENT_LINUX, "systemctl --user show -p LoadState": { stdout: "loaded\n" }, "systemctl --user show -p FragmentPath": { stdout: `${unit}\n` } };
-  const code = await main(["_post-update", "--from", "0.2.6"], { io, home, env: { HOME: home }, platform: "linux", uid: 1000, run: fakeRun(active), node: "/usr/bin/node", orcaCli: "/usr/bin/orca", siblingConfig: NO_SIBLING });
+  const active = { ...ABSENT_LINUX, ...RUNNING, "systemctl --user show -p LoadState": { stdout: "loaded\n" }, "systemctl --user show -p FragmentPath": { stdout: `${unit}\n` } };
+  const code = await main(["_post-update", "--from", "0.2.6"], { io, home, env: { HOME: home }, platform: "linux", uid: 1000, sleep: async () => {}, run: fakeRun(active), node: "/usr/bin/node", orcaCli: "/usr/bin/orca", siblingConfig: NO_SIBLING });
   assert.equal(code, 0, io.text());
   const after = fs.readFileSync(unit, "utf8");
   assert.ok(after.includes(`Environment="ORCA_SEATLINK_CONFIG=${mine}"`), after);
@@ -568,7 +569,7 @@ const orcaFolder = (home) => {
 const updateWithoutOrca = async (home, unit) => {
   const io = makeTestIo();
   const run = fakeRun(LOADED_FROM(unit));
-  const code = await main(["_post-update", "--from", "0.2.6"], { io, home, env: { HOME: home, PATH: "/nonexistent" }, platform: "linux", uid: 1000, run, node: "/usr/bin/node", orcaCli: "orca", siblingConfig: NO_SIBLING });
+  const code = await main(["_post-update", "--from", "0.2.6"], { io, home, env: { HOME: home, PATH: "/nonexistent" }, platform: "linux", uid: 1000, sleep: async () => {}, run, node: "/usr/bin/node", orcaCli: "orca", siblingConfig: NO_SIBLING });
   return { code, io, run };
 };
 
@@ -801,4 +802,36 @@ test("an apostrophe or a quote in the config path is read as it was written", { 
 test("Environment= without a value in a drop-in clears what came before it", { skip: process.platform === "win32" }, () => {
   assert.equal(ourConfig(linuxHome(), "/a/fleets.json", 'Environment="PATH=/usr/bin"'), "/a/fleets.json");
   assert.equal(ourConfig(linuxHome(), "/a/fleets.json", 'Environment=\nEnvironment="PATH=/usr/bin"'), null);
+});
+
+test("a command's lines can be read while it still runs", async () => {
+  let seen = "";
+  let early = false;
+  const done = runCommand(process.execPath, ["-e", "console.log('waiting'); setTimeout(() => {}, 1000)"], { onOutput: (c) => (seen += c) });
+  setTimeout(() => (early = seen.includes("waiting")), 800);
+  assert.equal((await done).ok, true);
+  assert.equal(early, true, "seen before the command ended");
+});
+
+test("a closed pipe does not end a command that is starting the service", { skip: process.platform === "win32" }, async () => {
+  const dir = tmp();
+  const marker = path.join(dir, "ended-by-itself");
+  const preload = path.join(dir, "preload.mjs");
+  fs.writeFileSync(preload, `import fs from "node:fs";\nprocess.on("SIGINT", () => {});\nsetTimeout(() => {}, 300);\nprocess.on("beforeExit", () => fs.writeFileSync(${JSON.stringify(marker)}, "1"));\n`);
+  const child = spawn(process.execPath, ["--import", preload, path.join(import.meta.dirname, "../cli/seatlink.mjs"), "help"], { stdio: ["ignore", "pipe", "ignore"] });
+  child.stdout.destroy();
+  await new Promise((r) => child.on("exit", r));
+  assert.ok(fs.existsSync(marker), "the command went on to its own end");
+});
+
+test("systemctl restart may take as long as a service that still sends", async () => {
+  const home = linuxHome();
+  const unit = path.join(home, ".config/systemd/user", UNIT_NAME);
+  const timeouts = [];
+  const base = fakeRun({ ...ABSENT_LINUX, pgrep: { ok: false, code: 1 } });
+  const run = (cmd, args, opts) => (args.includes("restart") && timeouts.push(opts?.timeoutMs), base(cmd, args));
+  const r = await installService({ platform: "linux", home, uid: 1000, ...PATHS, config: { serve: "headless", fleets: [] }, run });
+  assert.equal(r.ok, true, r.what);
+  assert.ok(fs.existsSync(unit));
+  assert.deepEqual(timeouts, [100_000]);
 });
