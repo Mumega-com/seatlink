@@ -125,10 +125,10 @@ In the Orca plugin mode, nothing asks by itself: you press "Connect this compute
 To check the package yourself before anything runs:
 
 ```sh
-curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.3.0/mupot-seatlink-0.3.0.tgz
-curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.3.0/mupot-seatlink-0.3.0.tgz.sha256
-shasum -a 256 -c mupot-seatlink-0.3.0.tgz.sha256     # must print: mupot-seatlink-0.3.0.tgz: OK
-npm install -g --ignore-scripts ./mupot-seatlink-0.3.0.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.3.1/mupot-seatlink-0.3.1.tgz
+curl -fLO https://github.com/Mumega-com/seatlink/releases/download/v0.3.1/mupot-seatlink-0.3.1.tgz.sha256
+shasum -a 256 -c mupot-seatlink-0.3.1.tgz.sha256     # must print: mupot-seatlink-0.3.1.tgz: OK
+npm install -g --ignore-scripts ./mupot-seatlink-0.3.1.tgz
 seatlink connect
 ```
 

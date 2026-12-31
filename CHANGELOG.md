@@ -10,7 +10,7 @@ without `config_version` is version 1. A future format change will upgrade old f
 (the file on disk is only rewritten when you run a command that says so), and a config written by a
 newer seatlink is refused with a plain message instead of being misread.
 
-## [0.3.0] — not released
+## [0.3.1] — not released
 
 ### What is easier
 - One pasted line installs Seatlink and connects the computer: sign in, compare a code, press Approve.
@@ -47,9 +47,9 @@ What can behave differently on a computer that works today:
 - **What you changed by hand in the service file:** your own variables, other settings, folders on PATH
   and the config file it reads are kept; on a Mac also your other keys, your log file and your
   interval. A line Seatlink writes itself, such as the start command, is written anew, and comments are
-  not carried over. **The old file stays beside the new one** as `<name>.before-0.3.0`, and the update
+  not carried over. **The old file stays beside the new one** as `<name>.before-0.3.1`, and the update
   says where: it is the way back. If you go back and change it, the next update keeps that one too, as
-  `<name>.before-0.3.0.2`; no copy is replaced.
+  `<name>.before-0.3.1.2`; no copy is replaced.
 - **Another program named `orca`** (the GNOME screen reader has that name) is no longer taken for Orca.
   `connect`, `init`, `update` and `service install` use the first `orca` that answers like Orca: first
   in the folders your service file names, then on your PATH. An unknown one is asked only for help, so
@@ -189,7 +189,7 @@ What can behave differently on a computer that works today:
   until the old one is gone and tries again, about half a minute in all; the first Ctrl-C there only
   says what stopping would do. `seatlink service restart` also loads a service that is not loaded.
 - **An update whose new version cannot be started puts the old one back** and starts it, and its last
-  lines say whether bots are being woken. This holds for updates from 0.3.0 on; the update to 0.3.0
+  lines say whether bots are being woken. This holds for updates from 0.3.1 on; the update to 0.3.1
   is done by the version you have now.
 - On Linux, `update` and `service restart` give a service that is still sending the time to stop.
 - **The background service finds `orca` wherever your terminal finds it.** With `orca` outside

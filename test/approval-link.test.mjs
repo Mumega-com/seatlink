@@ -514,7 +514,7 @@ test("the wording is true either way and pinned: README step 3, the CHANGELOG, t
   const readme = fs.readFileSync(new URL("../README.md", import.meta.url), "utf8");
   const changelog = fs.readFileSync(new URL("../CHANGELOG.md", import.meta.url), "utf8");
   assert.ok(readme.includes(APPROVE_WORDING), "README step 3");
-  assert.ok(changelog.includes(APPROVE_WORDING), "CHANGELOG 0.3.0");
+  assert.ok(changelog.includes(APPROVE_WORDING), "CHANGELOG 0.3.1");
   for (const f of [readme, changelog, fs.readFileSync(new URL("../lib/approval-link.mjs", import.meta.url), "utf8")]) {
     assert.doesNotMatch(f, /you, for your own bots|you can approve it yourself/i, "no promise that a person may approve their own computer");
   }
