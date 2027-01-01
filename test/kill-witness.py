@@ -73,6 +73,13 @@ M = [
  ("probe: mayRebind only missing/stale", "lib/probe-classify.mjs", 'return kind === "missing_handle" || kind === "stale_handle";', "return true;"),
  ("probe: lost deadline is timeout_unproven", "lib/probe-classify.mjs", 'if (isLostExecDeadlineProvenance(err, msg)) {\n    return { kind: "unknown", reason: "timeout_unproven" };\n  }', 'if (isLostExecDeadlineProvenance(err, msg)) {\n    return { kind: "timeout" };\n  }'),
  ("probe: malformed nonempty inventory", "lib/probe-classify.mjs", 'if (valid.length !== terminals.length) return "malformed_inventory";', 'if (valid.length === 0) return "malformed_inventory";'),
+ ("usage: off unless exactly true", "run-headless.mjs", "config.usage_report === true ?", "config.usage_report ?"),
+ ("usage: only whitelisted Orca fields", "lib/orca.mjs", "const windowOf = (w) => (isObject(w) ? { usedPercent: w.usedPercent, windowMinutes: w.windowMinutes, resetsAt: w.resetsAt } : null);", "const windowOf = (w) => (isObject(w) ? { ...w } : null);"),
+ ("usage: Orca's error text stays inside", "lib/orca.mjs", 'throw plainError("orca account list failed", e);', "throw e;"),
+ ("usage: closed pool list", "lib/usage-report.mjs", 'if (typeof pool !== "string" || !POOL.test(pool)) return null;', ""),
+ ("usage: status must be ok", "lib/usage-report.mjs", 'if (r?.status !== "ok") continue;', "if (!r) continue;"),
+ ("usage: mupot's words stay private", "lib/usage-report.mjs", "CODES.has(answer?.error) ? answer.error", "answer?.error ? answer.error"),
+ ("usage: no key, no request", "lib/usage-report.mjs", 'if (!key) return { state: "no_host_key" };', ""),
 ]
 bad = 0
 for name, f, old, new in M:

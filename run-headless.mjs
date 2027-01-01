@@ -35,6 +35,7 @@ import { abortableSleep } from "./lib/mupot.mjs";
 import { createApprovalCache, makeApprovalReasonLog } from "./lib/approval-link.mjs";
 import { hasManagedFleet, resolveGrantedSeats, watchGrants, describe as describeGrants, RESTART_CODE } from "./lib/grant-watch.mjs";
 import { grantReloadEnabled, watchGrantReload } from "./lib/grant-reload.mjs";
+import { makeUsageReporter } from "./lib/usage-report.mjs";
 const log = (m) => { const l = `[${new Date().toISOString()}] ${m}`; console.log(l); try { appendLine(LOG_FILE, l); } catch {} };
 const fileConfig = loadConfig();
 // Nothing is started with an `orca` that has not answered like Orca (lib/orca-gate.mjs).
@@ -112,7 +113,10 @@ function startServing(granted, grantDeps) {
   const registry = makeRegistry({ orca });
   // service-status.json for `seatlink doctor` (lib/health.mjs): local, no secrets, written only
   // while this runner serves (not while fenced) and at most once a minute unless a seat changed.
-  const health = makeHealthWriter({ service, version: currentVersion(), problem: gate.problem });
+  // Usage reports (off unless "usage_report": true): a timer, an Orca read and a request of their own
+  // (lib/usage-report.mjs). No seat, channel or cursor is touched, and a failure stays in there.
+  const usage = config.usage_report === true ? makeUsageReporter({ config, host: thisHost(), orca, log, service, blocked: fenced }) : null;
+  const health = makeHealthWriter({ service, version: currentVersion(), problem: gate.problem, usage: () => usage?.status() });
   const writeHealth = () => { try { if (!fenced()) health.tick(); } catch (e) { log(`status snapshot not written: ${e.code ?? e.message}`); } };
   // `seatlink connect` waits a few seconds for this report to say that a stream is open: for the
   // first 30 s it is looked at every 2 s (still written only when something changed).
@@ -124,7 +128,7 @@ function startServing(granted, grantDeps) {
     }, 2000);
     timer?.unref?.();
   };
-  service.start().then(() => { writeHealth(); watchStart(); }, (e) => { log(`start failed: ${e.message}`); process.exit(1); });
+  service.start().then(() => { writeHealth(); watchStart(); usage?.start(); }, (e) => { log(`start failed: ${e.message}`); process.exit(1); });
   const api = config.mupot_api_url || "https://mupot.mumega.com";
   // Slice 2 (off per seat/fleet unless status_report:true): terminal state recorded locally, never sent to mupot. status_interval_ms >= 300000 enables the
   // periodic probe of idle seats; unset or 0 reports only from probes that already run.

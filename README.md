@@ -117,6 +117,10 @@ Everything is signed with this computer's key.
   computer without any allowed bot asks every four minutes too.
 - **To hear about mail:** this computer's id, the ids of the agents it serves, and Seatlink's
   version. mupot answers with "agent X has new mail". Seatlink is not sent the text.
+- **How much of your AI plans is used, only if you switch it on** (`"usage_report": true` in the
+  config; off by default): per plan a fixed name such as `claude-week`, the percentage used, when it
+  starts again and when it was read. No account, mail address, plan name or price. See
+  [Usage reports](REFERENCE.md#usage-reports-usage_report-off-by-default).
 
 In the Orca plugin mode, nothing asks by itself: you press "Connect this computer".
 

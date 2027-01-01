@@ -10,6 +10,19 @@ without `config_version` is version 1. A future format change will upgrade old f
 (the file on disk is only rewritten when you run a command that says so), and a config written by a
 newer seatlink is refused with a plain message instead of being misread.
 
+## [Unreleased]
+
+### Added
+- **Usage reports (off by default).** With `"usage_report": true` at the top level of `fleets.json`, the
+  background service tells mupot every 10 minutes how much of each AI plan on this computer is used, from
+  what Orca read last. Each report has five fields: the format's name, a fixed pool name such as
+  `claude-week`, the percentage, when the window starts again and when it was read. No account, mail
+  address, plan name, price or token is sent or logged. It is signed with the key this computer has
+  already; without one nothing is sent. It needs a mupot that takes such reports (mupot #2838). Without
+  the setting nothing changes.
+- `service-status.json` has a new key `usage` while usage reports are on, and `seatlink doctor` says how
+  they stand.
+
 ## [0.3.1] — 2026-12-31
 
 ### What is easier
