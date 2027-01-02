@@ -8,6 +8,7 @@ import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import { execFileSync, spawn } from "node:child_process";
+import { owned } from "./owned.mjs";
 import { renderInstall } from "../../scripts/install-script.mjs";
 import { OWNER_MARKER, UNIT_NAME } from "../../lib/setup/service-install.mjs";
 
@@ -121,10 +122,12 @@ export function computer({ node = process.execPath } = {}) {
   return c;
 }
 
-// `detached` gives the shell a session of its own, so it has no controlling terminal.
+// `detached` gives the shell a session of its own, so it has no controlling terminal. The node
+// programs it starts end with the test (fixtures/owned.mjs), and the shell that waits for them too.
 export function run(c, text, { shell = "sh", cmd = null, onStart = null } = {}) {
   return new Promise((resolve) => {
-    const p = spawn(path.join(c.tools, shell), cmd ? ["-c", cmd] : [], { env: c.env, cwd: c.d, detached: true });
+    const env = { ...c.env, ...owned(c.env) };
+    const p = spawn(path.join(c.tools, shell), cmd ? ["-c", cmd] : [], { env, cwd: c.d, detached: true });
     let out = "";
     p.stdout.on("data", (x) => { out += x; });
     p.stderr.on("data", (x) => { out += x; });

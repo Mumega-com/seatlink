@@ -1,4 +1,5 @@
 import { test } from "node:test";
+import { spawnOwned } from "./fixtures/owned.mjs";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -41,7 +42,7 @@ function holderProcess(file, { handoffLog = null, hold = 60_000 } = {}) {
     const log = ${JSON.stringify(handoffLog)};
     if (r.ok && log) setInterval(() => { if (l.verify()) fs.appendFileSync(log, "holder seq1\\n"); }, 20);
     setTimeout(() => process.exit(0), ${hold});`;
-  const p = spawn(process.execPath, ["--input-type=module", "-e", src], { stdio: ["ignore", "pipe", "inherit"] });
+  const p = spawnOwned(["--input-type=module", "-e", src], { stdio: ["ignore", "pipe", "inherit"] });
   const ready = new Promise((resolve) => p.stdout.once("data", (d) => resolve(String(d).trim())));
   return { p, ready };
 }
@@ -75,7 +76,7 @@ async function contenders(file, n, { handoffLog = null } = {}) {
   };
   return Promise.all(
     Array.from({ length: n }, () => new Promise((resolve, reject) => {
-      const p = spawn(process.execPath, ["--input-type=module", "-e", src, String(go)], { stdio: ["ignore", "pipe", "inherit"] });
+      const p = spawnOwned(["--input-type=module", "-e", src, String(go)], { stdio: ["ignore", "pipe", "inherit"] });
       let out = "";
       let counted = false;
       p.stdout.on("data", (d) => {
@@ -262,7 +263,7 @@ test("P2-a (tz, real processes): a holder in one time zone is live to starters i
     process.stdout.write(JSON.stringify({ ok: r.ok }));
     if (r.ok) setTimeout(() => process.exit(0), 4000);`;
   const run = (tz) => new Promise((resolve) => {
-    const p = spawn(process.execPath, ["--input-type=module", "-e", src], { env: { ...process.env, TZ: tz }, stdio: ["ignore", "pipe", "inherit"] });
+    const p = spawnOwned(["--input-type=module", "-e", src], { env: { ...process.env, TZ: tz }, stdio: ["ignore", "pipe", "inherit"] });
     let out = "";
     p.stdout.on("data", (d) => { out += d; if (out.includes("}")) resolve({ p, r: JSON.parse(out) }); });
   });
@@ -284,7 +285,7 @@ test("P2-1 (real run-headless.mjs): a lock pointing at a live `sleep` pid does n
   try {
     await waitFor(() => processStartTime(s.pid) !== null);
     writeLock(path.join(dir, "serve.lock"), { token: "crashed", pid: s.pid, role: "headless", bootId: currentBootId(), startTime: processStartTime(s.pid).replace(/:.*/, ":Mon Jan 1 00:00:00 2024") });
-    const p = spawn(process.execPath, [HEADLESS], { env: { ...process.env, ORCA_SEATLINK_STATE: dir, ORCA_SEATLINK_CONFIG: cfg }, stdio: "ignore" });
+    const p = spawnOwned([HEADLESS], { env: { ...process.env, ORCA_SEATLINK_STATE: dir, ORCA_SEATLINK_CONFIG: cfg }, stdio: "ignore" });
     const exited = new Promise((r) => p.on("close", (code) => r(code)));
     const logFile = path.join(dir, "seatlink.log");
     const served = await waitFor(() => fs.existsSync(logFile) && /acquired as headless/.test(fs.readFileSync(logFile, "utf8")));
@@ -478,7 +479,7 @@ test("P3 (real run-headless.mjs): a mutex left by a SIGKILLed starter does not m
   staleMutex(lockFile, 0, { pid: k.pid, role: "headless", bootId: currentBootId(), startTime: processStartTime(k.pid) });
   k.kill("SIGKILL");
   await new Promise((r) => k.on("close", r));
-  const p = spawn(process.execPath, [HEADLESS], { env: { ...process.env, ORCA_SEATLINK_STATE: dir, ORCA_SEATLINK_CONFIG: cfg }, stdio: "ignore" });
+  const p = spawnOwned([HEADLESS], { env: { ...process.env, ORCA_SEATLINK_STATE: dir, ORCA_SEATLINK_CONFIG: cfg }, stdio: "ignore" });
   const exited = new Promise((r) => p.on("close", (code) => r(code)));
   const logFile = path.join(dir, "seatlink.log");
   const served = await waitFor(() => fs.existsSync(logFile) && /acquired as headless/.test(fs.readFileSync(logFile, "utf8")));
@@ -668,7 +669,7 @@ test("default config (no serve_lock): the real run-headless.mjs creates no lock 
   fs.writeFileSync(cfg, JSON.stringify({ fleets: [], stream_watch_ms: 0 }));
   const run = async (prep) => {
     prep?.();
-    const p = spawn(process.execPath, [HEADLESS], { env: { ...process.env, ORCA_SEATLINK_STATE: dir, ORCA_SEATLINK_CONFIG: cfg }, stdio: "ignore" });
+    const p = spawnOwned([HEADLESS], { env: { ...process.env, ORCA_SEATLINK_STATE: dir, ORCA_SEATLINK_CONFIG: cfg }, stdio: "ignore" });
     const exited = new Promise((r) => p.on("close", (code) => r(code)));
     const logFile = path.join(dir, "seatlink.log");
     const started = await waitFor(() => fs.existsSync(logFile) && /started:/.test(fs.readFileSync(logFile, "utf8")));

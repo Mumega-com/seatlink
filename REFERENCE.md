@@ -477,7 +477,8 @@ shell one-liner), not only by seatlink itself:
   It carries `version`, `role`, `pid`, `started_at`, `at` and `seats[]`; each seat carries `seat`,
   `fleet`, `agent_id` and the state words the status command shows. A reader must ignore keys it does
   not know and treat a snapshot whose `at` is more than a few minutes old as saying nothing about the
-  running service.
+  running service. While usage reports are on it also carries `usage`: `state`, sometimes `reason`, and
+  `sent_at` (when mupot last took a report, or null).
 
 The policy for both files:
 
@@ -547,6 +548,57 @@ Run by `run-headless.mjs`. Tokens are read from their configured files at call t
 - **Orca mail bridge** (`orca_mail_bridge: true` on a fleet or seat; `orca_mail_interval_ms`, min 15000). Lists `orca orchestration inbox --terminal <handle>` read-only, oldest first with a per-seat cursor on Orca's `sequence`, at most 10 per pass. Each imported record uses mupot `send` kind `ack` with `request_id: orca:<orca msg id>` for replay-once without an automatic reply obligation. Text is labelled `[via orca, UNVERIFIED]`, fields flattened and bounded, body lines quoted; Orca dispatch payloads are skipped. All unconfirmed sends retain their source row; HTTP status, unknown tool errors and masked refusals cannot imply delivery. A confirmed stored id (including a named duplicate) is required to advance the contiguous known delivery frontier. Needs `mupot_token_file` (or `orca_mail_token_file`). Live fleets only; observe logs.
 - **Terminal state** (`status_report: true`; top-level `status_interval_ms`, clamped to >= 300000). Recorded LOCALLY in `<state dir>/terminal-state.json` as working | idle | exited, never sent to mupot: `presence_heartbeat` marks a module online whatever its state, so it cannot honestly say idle or exited. Exited only when the pane is found and disconnected.
 - **Alert spool** (top-level `alert_spool: { dir, to_agent, token_file, interval_ms }`). `dir` must be 0700 and owned by the service user. Accepted files are readable regular files owned by the service user or root. Writers finish `.name`, close it, then rename to `name`. Before reading, the bridge atomically claims a file in `.processing/<uuid>/<original-name>`. The UUID supplies a stable `spool:<uuid>` request id across failed sends, archive failures and restarts. Claims run before new producer files; successful sends store a private confirmed-delivery marker and archive only the claim directory to `sent/<uuid>`, leaving producer replacements queued. If archival fails, later passes retry the archive without resending the confirmed alert or consuming the send budget. Archive attempts are capped separately at 20 per pass. Ordinary unreadable producer files remain unclaimed. These private directories must be service-owned 0700 directories, never symlinks. An ack-kind message reads at most 4000 bytes and caps the final quoted text, header and truncation marker at 8000 characters. Skipped files are logged; failed claims stay queued.
+- **Usage reports** (top-level `usage_report: true`). See the next section. They use the host key, no token file.
+
+### Usage reports (`usage_report`, off by default)
+
+With `"usage_report": true` at the top level of `fleets.json` (the exact boolean `true`; anything else, or no
+key, keeps it off) the background service tells mupot how much of each AI plan on this computer is used.
+Restart the service after changing it (`seatlink service restart`). Without the key Orca is not asked and no
+request is sent. The Orca plugin never sends them.
+
+- **What is sent.** One signed `POST /api/fleet/usage` per pool, in the format of mupot's
+  `docs/usage-report-format.md` (mupot #2838): `schema`, `pool`, `used_percent`, `resets_at` and `read_at`, and
+  nothing else. `read_at` is when Orca took the reading, not when it is sent.
+
+  ```json
+  {"schema":"mupot.usage.reading/v1","pool":"claude-week","used_percent":43,"resets_at":"2027-01-03T07:00:00.000Z","read_at":"2027-01-01T16:38:00.000Z"}
+  ```
+- **What is not.** `orca account list` also answers with accounts, mail addresses, ids, plan names and prices.
+  Only numbers and window names are taken out of it, and the pool name is put together from fixed words, never
+  from Orca's text. Neither Orca's answer nor mupot's is logged.
+- **Which pools.** `<provider>-5h`, `-week` and `-month` from Orca's `session`, `weekly` and `monthly`;
+  `opencode-go-*`; for Antigravity its buckets, `antigravity-gemini-*` and `antigravity-claude-gpt-*`; and
+  `claude-fable-week` from the weekly window Orca keeps for that one Claude model (`fableWeekly`).
+  Left out, never guessed: a provider whose status is not `ok` or that is not on mupot's list, a window without
+  a percentage, a restart time or a reading time, and a window whose length does not fit its name. mupot shows
+  such a pool as old or unknown.
+- **The key.** It signs with the `host_key_file` and `host_agent_id` this computer has already: the fleet
+  seatlink manages, else the first fleet of this computer that has both. With a managed fleet no other one
+  ever signs, also when its key cannot be used, so a computer does not report under a second name. With no
+  usable key file it reads and sends nothing and says so; no key is ever made, copied or moved for this. mupot also wants a live wake grant
+  that is approved for flight control.
+- **When.** First a minute after the service starts, then every 10 minutes. A reading Orca has not taken anew is
+  not sent again. mupot counts a reading as old after six hours.
+- **When it does not work.** The log gets one line when this changes, not one per try, and `seatlink doctor`
+  shows the same words. None of it touches waking.
+
+  | mupot answers | Seatlink | asks again after |
+  |---|---|---|
+  | `200`, kept, or a newer reading kept already | goes on | 10 minutes, if Orca has read again |
+  | `404 usage_gearbox_off`, any other 404, a redirect | "does not take usage reports" | 1, 2, 4, then every 6 hours |
+  | `401 unauthorized` | "did not accept this computer's signature" | the same |
+  | `403 not_granted` | "needs a wake grant that is approved for flight control" | the same |
+  | `400 bad_request`, another 400 about the request, `413` | "did not accept the form of the request" | the same |
+  | `400` about one reading (`invalid_pool` and so on) | names the pool, sends the others | that reading is not repeated |
+  | `503 grant_check_unavailable`, `503 usage_unavailable` | "could not take all of the readings just now"; the other readings are still tried, once | 10, 20, 40, then every 60 minutes |
+  | `409 replay` | once more at once with a new nonce | then as for a `503` |
+  | another status | as for a `503` | as for a `503` |
+  | no answer at all | "could not take all of the readings just now"; the round ends | as for a `503` |
+
+  Every try is signed anew with a new nonce.
+- **Apart from waking.** It has its own timer, its own Orca call (15 seconds at most) and its own requests (10
+  seconds each), and touches no seat, channel or cursor. A problem with it is a note in `seatlink doctor`, never a ✗.
 
 ### Orca history prerequisite
 

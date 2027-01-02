@@ -5,7 +5,8 @@
 
 A guard no test notices being removed is not tested, whatever the coverage says.
 """
-import shutil, subprocess, tempfile, os, sys, glob
+import shutil, signal, subprocess, tempfile, os, sys, glob
+signal.signal(signal.SIGTERM, lambda *_: sys.exit(1))  # so that `finally` below runs
 src = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 M = [
  ("host key private permissions", "lib/channel.mjs", 'if (!st.isFile() || (st.mode & 0o077) !== 0 || (process.getuid && st.uid !== process.getuid())) return null;', ''),
@@ -73,6 +74,27 @@ M = [
  ("probe: mayRebind only missing/stale", "lib/probe-classify.mjs", 'return kind === "missing_handle" || kind === "stale_handle";', "return true;"),
  ("probe: lost deadline is timeout_unproven", "lib/probe-classify.mjs", 'if (isLostExecDeadlineProvenance(err, msg)) {\n    return { kind: "unknown", reason: "timeout_unproven" };\n  }', 'if (isLostExecDeadlineProvenance(err, msg)) {\n    return { kind: "timeout" };\n  }'),
  ("probe: malformed nonempty inventory", "lib/probe-classify.mjs", 'if (valid.length !== terminals.length) return "malformed_inventory";', 'if (valid.length === 0) return "malformed_inventory";'),
+ ("usage: off unless exactly true", "run-headless.mjs", "config.usage_report === true ?", "config.usage_report ?"),
+ ("usage: only whitelisted Orca fields", "lib/orca.mjs", "const windowOf = (w) => (isObject(w) ? { usedPercent: w.usedPercent, windowMinutes: w.windowMinutes, resetsAt: w.resetsAt } : null);", "const windowOf = (w) => (isObject(w) ? { ...w } : null);"),
+ ("usage: Orca's error text stays inside", "lib/orca.mjs", 'throw plainError("orca account list failed", e);', "throw e;"),
+ ("usage: closed pool list", "lib/usage-report.mjs", 'if (typeof pool !== "string" || !POOL.test(pool)) return null;', ""),
+ ("usage: status must be ok", "lib/usage-report.mjs", 'if (r?.status !== "ok") continue;', "if (!r) continue;"),
+ ("usage: mupot's words stay private", "lib/usage-report.mjs", "CODES.has(answer?.error) ? answer.error", "answer?.error ? answer.error"),
+ ("usage: the model's week is Claude's only", "lib/usage-report.mjs", 'if (slot === "weekly" && key === "claude")', 'if (slot === "weekly")'),
+ ("usage: a refused request is not the reading's fault", "lib/usage-report.mjs", 'ABOUT_THE_REPORT.has(reason) ? "bad" : "rejected"', '"bad"'),
+ ("usage: a refused reading stays said", "lib/usage-report.mjs", "refused ??= before?.no;", ""),
+ ("usage: blocked while stopping or unlocked", "run-headless.mjs", "orca, log, service, blocked: fenced }", "orca, log, service }"),
+ ("usage: Orca is given 15 seconds", "lib/orca.mjs", "async accountRateLimits(timeoutMs = 15_000)", "async accountRateLimits(timeoutMs = 30_000)"),
+ ("usage: Orca is asked as nobody", "lib/orca.mjs", 'r = await run(["account", "list"], timeoutMs, { cwd: "/", env: anonymousEnv() });', 'r = await run(["account", "list"], timeoutMs, { cwd: "/", env: process.env });'),
+ ("usage: a round that throws does not end", "lib/usage-report.mjs", '''    try {
+      next = await round();
+    } catch {
+      next = { state: "trouble", reason: "error" };
+    }''', "    next = await round();"),
+ ("usage: one reading's trouble holds no other back", "lib/usage-report.mjs", 'if (r.state === "trouble" && r.reason !== "network") {', "if (false) {"),
+ ("usage: nobody answers, one try", "lib/usage-report.mjs", 'r.state === "trouble" && r.reason !== "network"', 'r.state === "trouble"'),
+ ("usage: never a second fleet", "lib/usage-report.mjs", "if (managed) return managed;", "if (managed?.host_key_file) return managed;"),
+ ("usage: no key, no request", "lib/usage-report.mjs", 'if (!key) return { state: "no_host_key" };', ""),
 ]
 bad = 0
 for name, f, old, new in M:
@@ -82,9 +104,19 @@ for name, f, old, new in M:
     if old not in s:
         print(f"?? {name}: pattern not found"); bad += 1; continue
     open(p, "w").write(s.replace(old, new, 1))
-    r = subprocess.run(["node", "--test", "--test-timeout=4000", *sorted(glob.glob("test/*.test.mjs", root_dir=d))], cwd=d, capture_output=True, text=True,
-                       env={**os.environ, "ORCA_SEATLINK_STATE": tempfile.mkdtemp()}, timeout=120)
-    killed = r.returncode != 0 or any(l.startswith("not ok") for l in r.stdout.splitlines())
+    # A process group of its own, ended after every mutation: nothing a run started stays behind.
+    r = subprocess.Popen(["node", "--test", "--test-timeout=4000", *sorted(glob.glob("test/*.test.mjs", root_dir=d))], cwd=d, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                         env={**os.environ, "ORCA_SEATLINK_STATE": tempfile.mkdtemp()}, start_new_session=True)
+    try:
+        out = r.communicate(timeout=120)[0]
+        killed = r.returncode != 0 or any(l.startswith("not ok") for l in out.splitlines())
+    except subprocess.TimeoutExpired:
+        killed = True  # a run that never ends has noticed too
+    finally:
+        try:
+            os.killpg(r.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
     print(("KILLED  " if killed else "SURVIVED") + f" {name}")
     bad += 0 if killed else 1
     shutil.rmtree(d)

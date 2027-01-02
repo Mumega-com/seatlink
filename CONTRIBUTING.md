@@ -43,6 +43,7 @@ lib/channel.mjs           the signed host channel (WebSocket, Ed25519 ticket)
 lib/seat.mjs, bot-seat.mjs  one seat: queue, cursor, Orca delivery
 lib/state.mjs             the state folder (~/.mupot-bridge/orca-seatlink)
 lib/health.mjs            service-status.json, for doctor
+lib/usage-report.mjs      how much of each AI plan is used, told to mupot (off by default)
 bin/fleet.mjs             launcher for terminal seats (advanced; bots don't need it)
 bin/seatlink-reconcile.mjs  operator tool for held Orca-mail rows
 launchd/, systemd/        background service templates

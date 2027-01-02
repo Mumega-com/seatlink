@@ -2,13 +2,13 @@
 // systemd starts it. The command line of that app names itself in its help after ORCA_CLI_COMMAND,
 // which Orca's own terminals set and a service does not have. The stand-in does the same. The release
 // server, mupot and the service manager are stand-ins too; the package is this checkout's.
+import { spawnOwned } from "./fixtures/owned.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import crypto from "node:crypto";
 import fs from "node:fs";
 import http from "node:http";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { approvalServer } from "./fixtures/approval-server.mjs";
 import { renderInstall } from "../scripts/install-script.mjs";
 import { VERSION, computer, pack, run, sha, which } from "./fixtures/installer.mjs";
@@ -99,7 +99,7 @@ esac
     for (const m of text.matchAll(/^Environment="?([A-Z_]+)=([^"\n]*)/gm)) env[m[1]] = m[2];
     const service = { out: "", code: null, child: null };
     const start = () => {
-      service.child = spawn(node, [program], { env, cwd: c.home });
+      service.child = spawnOwned([program], { env, cwd: c.home }, node);
       service.child.stdout.on("data", (x) => (service.out += x));
       service.child.stderr.on("data", (x) => (service.out += x));
       // Exit 76 is the service asking to be started again.
