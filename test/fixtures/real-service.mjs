@@ -1,7 +1,7 @@
 import fs from "node:fs";
+import { spawnOwned } from "./owned.mjs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { mupot, HOST_ID } from "./hub.mjs";
 import { createHostKey, publicKeyX } from "../../lib/setup/hostkey.mjs";
 import { MANAGED_BY } from "../../lib/grant-seats.mjs";
@@ -38,7 +38,7 @@ export async function computerWith(t, { bots, seats, fast = 60, config = {}, acc
   const env = { HOME: home, PATH: `${tools}:/usr/bin:/bin`, ORCA_SEATLINK_HOST: "example-host", NODE_OPTIONS: `--import ${path.join(import.meta.dirname, "loopback.mjs")}`, TEST_HUB: pot.url, TEST_FAST: String(fast) };
   const service = { out: "", code: null, restarts: 0, child: null };
   service.start = () => {
-    service.child = spawn(process.execPath, [path.join(ROOT, "run-headless.mjs")], { env, cwd: home });
+    service.child = spawnOwned([path.join(ROOT, "run-headless.mjs")], { env, cwd: home });
     service.child.stdout.on("data", (x) => (service.out += x));
     service.child.stderr.on("data", (x) => (service.out += x));
     service.child.on("close", (code) => (code === 76 ? (service.restarts++, service.restarts < 20 && service.start()) : (service.code = code)));

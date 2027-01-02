@@ -1,12 +1,12 @@
 // A bot that stands in the config, for which mupot says this computer has no permission, is not woken
 // yet: the service asks for it like for any new bot. First end to end with the real service program,
 // then the cases where it must not ask.
+import { spawnOwned } from "./fixtures/owned.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { spawn } from "node:child_process";
 import { aid, bot, grant, seat, world } from "./fixtures/computer.mjs";
 import { createHostKey, publicKeyX } from "../lib/setup/hostkey.mjs";
 import { HOST_ID, mupot } from "./fixtures/hub.mjs";
@@ -48,7 +48,7 @@ esac
   const env = { HOME: home, PATH: `${tools}:/usr/bin:/bin`, ORCA_SEATLINK_HOST: "example-host", NODE_OPTIONS: `--import ${path.join(import.meta.dirname, "fixtures/loopback.mjs")}`, TEST_HUB: pot.url, TEST_FAST: "100" };
   const service = { out: "", code: null, restarts: 0, child: null };
   const start = () => {
-    service.child = spawn(process.execPath, [path.join(ROOT, "run-headless.mjs")], { env, cwd: home });
+    service.child = spawnOwned([path.join(ROOT, "run-headless.mjs")], { env, cwd: home });
     service.child.stdout.on("data", (x) => (service.out += x));
     service.child.stderr.on("data", (x) => (service.out += x));
     // Exit 76 is the service asking to be started again.

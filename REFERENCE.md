@@ -574,8 +574,9 @@ request is sent. The Orca plugin never sends them.
   a percentage, a restart time or a reading time, and a window whose length does not fit its name. mupot shows
   such a pool as old or unknown.
 - **The key.** It signs with the `host_key_file` and `host_agent_id` this computer has already: the fleet
-  seatlink manages, else the first fleet of this computer that has both. With no usable key file it reads and
-  sends nothing and says so; no key is ever made, copied or moved for this. mupot also wants a live wake grant
+  seatlink manages, else the first fleet of this computer that has both. With a managed fleet no other one
+  ever signs, also when its key cannot be used, so a computer does not report under a second name. With no
+  usable key file it reads and sends nothing and says so; no key is ever made, copied or moved for this. mupot also wants a live wake grant
   that is approved for flight control.
 - **When.** First a minute after the service starts, then every 10 minutes. A reading Orca has not taken anew is
   not sent again. mupot counts a reading as old after six hours.
@@ -590,9 +591,10 @@ request is sent. The Orca plugin never sends them.
   | `403 not_granted` | "needs a wake grant that is approved for flight control" | the same |
   | `400 bad_request`, another 400 about the request, `413` | "did not accept the form of the request" | the same |
   | `400` about one reading (`invalid_pool` and so on) | names the pool, sends the others | that reading is not repeated |
-  | `503 grant_check_unavailable`, `503 usage_unavailable` | "could not take them just now" | 10, 20, 40, then every 60 minutes |
+  | `503 grant_check_unavailable`, `503 usage_unavailable` | "could not take all of the readings just now"; the other readings are still tried, once | 10, 20, 40, then every 60 minutes |
   | `409 replay` | once more at once with a new nonce | then as for a `503` |
-  | no answer, another status | "could not take them just now" | as for a `503` |
+  | another status | as for a `503` | as for a `503` |
+  | no answer at all | "could not take all of the readings just now"; the round ends | as for a `503` |
 
   Every try is signed anew with a new nonce.
 - **Apart from waking.** It has its own timer, its own Orca call (15 seconds at most) and its own requests (10

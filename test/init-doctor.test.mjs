@@ -1,12 +1,12 @@
 // 0.2.0: `seatlink init`, `seatlink doctor` (and --self-test), the host key, and the service
 // status snapshot. Fakes only: no real mupot, Orca, systemctl or git.
+import { spawnOwned } from "./fixtures/owned.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import crypto from "node:crypto";
-import { spawn } from "node:child_process";
 import { createHostKey, keyFileProblem, publicKeyX } from "../lib/setup/hostkey.mjs";
 import { enrollmentRequest, buildConfig, MANAGED_BY } from "../lib/setup/init.mjs";
 import { makeHealthWriter, readHealth, lastReceipts } from "../lib/health.mjs";
@@ -410,7 +410,7 @@ test("run-headless writes service-status.json once it serves", async () => {
   const dir = tmp();
   const cfg = path.join(dir, "fleets.json");
   fs.writeFileSync(cfg, JSON.stringify({ fleets: [] }));
-  const p = spawn(process.execPath, [HEADLESS], { env: { ...process.env, ORCA_SEATLINK_STATE: dir, ORCA_SEATLINK_CONFIG: cfg }, stdio: "ignore" });
+  const p = spawnOwned([HEADLESS], { env: { ...process.env, ORCA_SEATLINK_STATE: dir, ORCA_SEATLINK_CONFIG: cfg }, stdio: "ignore" });
   const file = path.join(dir, "service-status.json");
   try {
     for (let i = 0; i < 100 && !fs.existsSync(file); i++) await new Promise((r) => setTimeout(r, 100));

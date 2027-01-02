@@ -5,6 +5,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { makeOrca } from "../lib/orca.mjs";
 import { createHostKey, publicKeyX } from "../lib/setup/hostkey.mjs";
 import { makeHealthWriter } from "../lib/health.mjs";
@@ -258,6 +259,16 @@ test("an address that is not plain https, or no workspace: nothing is sent", asy
   }
 });
 
+test("the fleet seatlink manages is the only one that signs for this computer, also when its key cannot be used", async () => {
+  const other = tmp();
+  createHostKey(path.join(other, "key.jwk"));
+  for (const host_key_file of [undefined, "/nonexistent/key.jwk"]) {
+    const s = setup({ config: { fleets: [{ name: "m", managed_by: "seatlink init", host: "box", host_agent_id: HOST_ID, host_key_file }, { name: "second", host: "box", host_agent_id: "another-name", host_key_file: path.join(other, "key.jwk") }] } });
+    await s.reporter.pass();
+    assert.deepEqual([s.sent.length, s.reporter.status().state], [0, "no_host_key"], String(host_key_file));
+  }
+});
+
 test("the key of the fleet seatlink manages is used before any other of this computer", () => {
   const f = (o) => ({ host_key_file: "/k", ...o });
   const managed = f({ name: "m", managed_by: "seatlink init" });
@@ -294,16 +305,35 @@ test("switched off at mupot: one request, one log line, then hours of quiet; it 
 });
 
 test("no answer or a server error: backs off to an hour, says it once, and sends the same reading later", async () => {
-  for (const answer of [() => { throw new Error("offline"); }, () => json(503, { error: "grant_check_unavailable" }), () => json(429, {}), () => new Response("<html>", { status: 200 })]) {
+  const offline = () => { throw new Error("offline"); };
+  for (const [answer, each] of [[offline, 1], [() => json(503, { error: "grant_check_unavailable" }), 9], [() => json(429, {}), 9], [() => new Response("<html>", { status: 200 }), 9]]) {
     let down = true;
     const s = setup({ answer: () => (down ? answer() : json(200, { ok: true, stored: false })) });
     const waits = [];
     for (let i = 0; i < 5; i++) waits.push(await s.reporter.pass());
     assert.deepEqual(waits, [EVERY_MS, 2 * EVERY_MS, 4 * EVERY_MS, TROUBLE_MAX_MS, TROUBLE_MAX_MS]);
-    assert.deepEqual([s.sent.length, s.log.length, s.reporter.status().state], [5, 1, "trouble"]);
+    assert.deepEqual([s.sent.length, s.log.length, s.reporter.status().state], [5 * each, 1, "trouble"]);
     down = false;
     assert.equal(await s.reporter.pass(), EVERY_MS);
-    assert.equal(s.sent.length, 5 + 9);
+    assert.equal(s.sent.length, 5 * each + 9);
+  }
+});
+
+test("one reading that keeps getting 503 does not hold back the ones after it", async () => {
+  const s = setup({ answer: (_n, { body }) => (JSON.parse(body.payload).pool === "claude-week" ? json(503, { error: "usage_unavailable" }) : json(200, { ok: true, stored: true })) });
+  assert.equal(await s.reporter.pass(), EVERY_MS);
+  assert.equal(new Set(s.payloads().map((p) => p.pool)).size, 9);
+  assert.equal(s.sent.length, 9, "each once");
+  assert.equal(await s.reporter.pass(), 2 * EVERY_MS, "the wait stays that of trouble");
+  assert.deepEqual([s.sent.length, s.payloads().at(-1).pool, s.reporter.status().state, s.reporter.status().reason], [10, "claude-week", "trouble", "usage_unavailable"]);
+  assert.match(s.log[0], /could not take all of the readings just now \(usage_unavailable\)/);
+});
+
+test("after a 503, an answer about the door or the computer, or no answer, ends the round", async () => {
+  for (const [later, state] of [[() => json(404, { error: "usage_gearbox_off" }), "closed"], [() => json(403, { error: "not_granted" }), "refused"], [() => json(400, { error: "bad_request" }), "rejected"], [() => { throw new Error("offline"); }, "trouble"]]) {
+    const s = setup({ answer: (n) => (n === 1 ? json(503, { error: "usage_unavailable" }) : later()) });
+    await s.reporter.pass();
+    assert.deepEqual([s.sent.length, s.reporter.status().state], [2, state]);
   }
 });
 
@@ -360,6 +390,46 @@ test("the timer: a minute after the start, then what each round says; a throwing
   assert.deepEqual(timers.map((t) => t.ms), [FIRST_MS, EVERY_MS, EVERY_MS]);
 });
 
+test("the question to Orca: given 15 seconds, and asked as nobody's terminal or chat", async (t) => {
+  const mine = ["ORCA_TERMINAL_HANDLE", "ORCA_AGENT_SESSION_ID", "ORCA_PANE_KEY", "CODEX_THREAD_ID"];
+  const before = mine.map((k) => process.env[k]);
+  t.after(() => mine.forEach((k, i) => (before[i] === undefined ? delete process.env[k] : (process.env[k] = before[i]))));
+  for (const k of mine) process.env[k] = "made-up";
+  let asked;
+  await makeOrca({ cli: "orca", exec: (_c, _a, opts, done) => { asked = opts; done(null, JSON.stringify({ ok: true, result: { rateLimits: {} } }), ""); } }).accountRateLimits();
+  assert.equal(asked.timeout, 15_000);
+  assert.deepEqual(mine.filter((k) => k in asked.env), []);
+});
+
+test("a fault nobody foresaw does not end the reporting: the next round is asked for, and its text stays inside", async () => {
+  const s = setup({ loadKey: () => { throw new Error(MAIL); } });
+  assert.equal(await s.reporter.pass(), EVERY_MS);
+  assert.deepEqual([s.reporter.status().state, s.reporter.status().reason], ["trouble", "error"]);
+  assert.ok(!s.log.join("\n").includes(MAIL));
+});
+
+// run-headless.mjs itself, its imports replaced: what it gives the reporter as `blocked`.
+test("the background service blocks usage reports once it is stopping or has lost the serve lock", async () => {
+  const source = fs.readFileSync(new URL("../run-headless.mjs", import.meta.url), "utf8").replace(/^import .*;\n/gm, "");
+  for (const end of ["lock lost", "SIGTERM"]) {
+    let held = true, given;
+    const signals = {};
+    vm.runInNewContext(source, {
+      makeUsageReporter: (o) => { given = o; return { start() {}, status() {} }; }, loadConfig: () => ({ usage_report: true }),
+      makeServeLock: () => ({ release() {}, verify: () => held }), guardServe: ({ onServe }) => { onServe(); return { stop() {} }; }, serveLockEnabled: () => true,
+      makeHealthWriter: () => ({ tick() {} }), currentVersion: () => "test", thisHost: () => "box", hasManagedFleet: () => false, grantReloadEnabled: () => false,
+      resolveHerdrSeatsFile: () => null, resolveNotifyScript: () => null, makeAlerter: () => ({}), createApprovalCache: () => ({}), createSeatlink: () => ({ seats: new Map(), start: async () => {}, stop: async () => {} }), herdrServedUuids: () => [],
+      makeOrcaGate: () => ({ problem: () => null }), resolveOrcaCli: () => "orca", makeOrca: () => ({}), makeRegistry: () => ({}), makeStatusReporter: () => ({}), clampStatusInterval: () => 0,
+      makeOrcaMailBridge: () => ({}), makeOperatorNotifier: () => null, LOG_FILE: "unused", appendLine() {}, console: { log() {} }, setInterval: () => {},
+      process: { on: (s, f) => (signals[s] = f), exit() {} },
+    });
+    assert.equal(given.blocked(), false);
+    if (end === "lock lost") held = false;
+    else await signals.SIGTERM();
+    assert.equal(given.blocked(), true, end);
+  }
+});
+
 test("the status file says how usage reports stand, and nothing of them while they are off", () => {
   const written = [];
   const base = { service: { status: () => [], seats: new Map() }, version: "test", now: () => NOW, write: (_f, v) => written.push(v) };
@@ -369,11 +439,11 @@ test("the status file says how usage reports stand, and nothing of them while th
   assert.deepEqual(written[1].usage, { state: "ok", sent_at: null });
 });
 
-const look = async (extra, usage, { fleet = {} } = {}) => {
+const look = async (extra, usage, { fleet = {}, role } = {}) => {
   const w = world({ bots: [bot("Alpha")], granted: [grant("Alpha", 1)], extra, fleets: (w) => [w.managed([seat("Alpha", 1)], fleet)] });
   const state = path.join(w.home, "state");
   fs.mkdirSync(state, { recursive: true });
-  fs.writeFileSync(path.join(state, "service-status.json"), JSON.stringify({ at: new Date().toISOString(), seats: [], usage }));
+  fs.writeFileSync(path.join(state, "service-status.json"), JSON.stringify({ at: new Date().toISOString(), role, seats: [], usage }));
   const io = makeTestIo();
   await cliMain(["doctor"], { io, home: w.home, env: { HOME: w.home }, siblingConfig: "/nonexistent/x", platform: "linux", uid: process.getuid(), hostName: "example-host", orcaCli: "/usr/bin/orca", node: "/usr/bin/node", pluginDir: path.join(import.meta.dirname, ".."), stateDir: state, run: fakeRun(w), fetchImpl: w.fetchImpl });
   return io.text();
@@ -390,9 +460,9 @@ const ANSWERS = [
   ["usage_gearbox_off", 404, { error: "usage_gearbox_off" }, { state: "closed", first: 1, waits: HOURS, says: /switched off there/ }],
   ["unauthorized", 401, { error: "unauthorized", detail: "x" }, { state: "refused", first: 1, waits: HOURS, says: /signature.*clock/ }],
   ["not_granted", 403, { error: "not_granted", detail: "x" }, { state: "refused", first: 1, waits: HOURS, says: /flight control/ }],
-  ["grant_check_unavailable", 503, { error: "grant_check_unavailable", detail: "x" }, { state: "trouble", first: 1, waits: MINUTES, says: /\(grant_check_unavailable\)/ }],
-  ["usage_unavailable", 503, { error: "usage_unavailable", detail: "x" }, { state: "trouble", first: 1, waits: MINUTES, says: /\(usage_unavailable\)/ }],
-  ["replay", 409, { error: "replay", detail: "x" }, { state: "trouble", first: 2, waits: MINUTES, says: /\(replay\)/ }],
+  ["grant_check_unavailable", 503, { error: "grant_check_unavailable", detail: "x" }, { state: "trouble", first: 9, waits: MINUTES, says: /\(grant_check_unavailable\)/ }],
+  ["usage_unavailable", 503, { error: "usage_unavailable", detail: "x" }, { state: "trouble", first: 9, waits: MINUTES, says: /\(usage_unavailable\)/ }],
+  ["replay", 409, { error: "replay", detail: "x" }, { state: "trouble", first: 18, waits: MINUTES, says: /\(replay\)/ }],
   ["bad_request", 400, { error: "bad_request", detail: "x" }, { state: "rejected", first: 1, waits: HOURS, says: /did not accept the form of the request \(bad_request\)/ }],
 ];
 
@@ -416,9 +486,9 @@ test("the two reports overlapped: the next round sends that reading again with a
   const s = setup({ answer: (n) => (n === 1 ? json(503, { error: "usage_unavailable" }) : json(200, { ok: true, stored: true })) });
   await s.reporter.pass();
   await s.reporter.pass();
-  assert.equal(s.sent[1].body.payload, s.sent[0].body.payload);
-  assert.notEqual(s.sent[1].body.nonce, s.sent[0].body.nonce);
-  assert.equal(s.sent.length, 1 + 9);
+  assert.equal(s.sent.length, 9 + 1, "the other eight went in the same round; only this one is left");
+  assert.equal(s.sent[9].body.payload, s.sent[0].body.payload);
+  assert.notEqual(s.sent[9].body.nonce, s.sent[0].body.nonce);
 });
 
 test("a request refused as a whole is not held against the reading: it is sent when the door takes it", async () => {
@@ -438,8 +508,14 @@ test("doctor: silent while off, and plain about a wrong value, the plugin, a mis
   assert.doesNotMatch(off, /Usage reports/);
   assert.match(wrong, /Off: "usage_report".*exactly true/);
   assert.match(plugin, /only the background service sends them/);
+  assert.match(plugin, /no "serve": "headless".*has reported/);
+  assert.doesNotMatch(plugin, /uses the Orca plugin/);
   assert.match(noKey, /On, but nothing is sent: no host key/);
   assert.match(closed, /On: mupot does not take usage reports \(switched off there/);
   assert.match(fine, /✓ On: mupot has the latest readings\. Last one taken by mupot 5 min ago\./);
   assert.match(fresh, /has not reported about them yet/);
+  // A background service runs on a config without "serve" as well, and sends them: say how they stand.
+  const bare = await look({ usage_report: true, serve: undefined }, { state: "ok", sent_at: null }, { role: "headless" });
+  assert.match(bare, /✓ On: mupot has the latest readings\./);
+  assert.doesNotMatch(bare, /only the background service/);
 });
