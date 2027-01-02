@@ -25,6 +25,13 @@ for (const [what, usage, says] of [
   ["takes the report", undefined, /usage reports: mupot has the latest readings/],
   ["has the door switched off", { status: 404, body: { error: "usage_gearbox_off" } }, /usage reports: mupot does not take usage reports/],
   ["never answers the report", { hang: true }, null],
+  ["keeps an older reading", { status: 200, body: { ok: true, stored: false } }, /usage reports: mupot has the latest readings/],
+  ["does not accept the signature", { status: 401, body: { error: "unauthorized" } }, /did not accept this computer's signature/],
+  ["has not approved the computer", { status: 403, body: { error: "not_granted" } }, /flight control/],
+  ["cannot check the approval", { status: 503, body: { error: "grant_check_unavailable" } }, /\(grant_check_unavailable\)/],
+  ["cannot store the reading", { status: 503, body: { error: "usage_unavailable" } }, /\(usage_unavailable\)/],
+  ["says the nonce was used", { status: 409, body: { error: "replay" } }, /\(replay\)/],
+  ["does not accept the request's form", { status: 400, body: { error: "bad_request" } }, /did not accept the form/],
 ]) {
   test(`mupot ${what}: mail wakes the bot all the same, and the service goes on`, async (t) => {
     const c = await serviceWith(t, { usage_report: true }, usage);
@@ -46,5 +53,7 @@ test("without the setting, or with anything but true, Orca is not asked and noth
     assert.deepEqual(c.pot.usage, []);
     assert.ok(!fs.existsSync(path.join(c.home, "account-asked")));
     assert.doesNotMatch(c.service.out, /usage/);
+    const state = path.join(c.home, ".mupot-bridge/orca-seatlink/service-status.json");
+    assert.ok(!("usage" in JSON.parse(fs.readFileSync(state, "utf8"))), "the status file has no new key");
   }));
 });

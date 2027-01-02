@@ -568,7 +568,8 @@ request is sent. The Orca plugin never sends them.
   Only numbers and window names are taken out of it, and the pool name is put together from fixed words, never
   from Orca's text. Neither Orca's answer nor mupot's is logged.
 - **Which pools.** `<provider>-5h`, `-week` and `-month` from Orca's `session`, `weekly` and `monthly`;
-  `opencode-go-*`; for Antigravity its buckets, `antigravity-gemini-*` and `antigravity-claude-gpt-*`.
+  `opencode-go-*`; for Antigravity its buckets, `antigravity-gemini-*` and `antigravity-claude-gpt-*`; and
+  `claude-fable-week` from the weekly window Orca keeps for that one Claude model (`fableWeekly`).
   Left out, never guessed: a provider whose status is not `ok` or that is not on mupot's list, a window without
   a percentage, a restart time or a reading time, and a window whose length does not fit its name. mupot shows
   such a pool as old or unknown.
@@ -578,9 +579,22 @@ request is sent. The Orca plugin never sends them.
   that is approved for flight control.
 - **When.** First a minute after the service starts, then every 10 minutes. A reading Orca has not taken anew is
   not sent again. mupot counts a reading as old after six hours.
-- **When it does not work.** No answer, or a server error: again after 10, 20, 40, then every 60 minutes.
-  Switched off at mupot, no such door, or this computer not accepted: again after 1, 2, 4, then every 6 hours. The
-  log gets one line when this changes, not one per try. A report mupot finds malformed is not repeated.
+- **When it does not work.** The log gets one line when this changes, not one per try, and `seatlink doctor`
+  shows the same words. None of it touches waking.
+
+  | mupot answers | Seatlink | asks again after |
+  |---|---|---|
+  | `200`, kept, or a newer reading kept already | goes on | 10 minutes, if Orca has read again |
+  | `404 usage_gearbox_off`, any other 404, a redirect | "does not take usage reports" | 1, 2, 4, then every 6 hours |
+  | `401 unauthorized` | "did not accept this computer's signature" | the same |
+  | `403 not_granted` | "needs a wake grant that is approved for flight control" | the same |
+  | `400 bad_request`, another 400 about the request, `413` | "did not accept the form of the request" | the same |
+  | `400` about one reading (`invalid_pool` and so on) | names the pool, sends the others | that reading is not repeated |
+  | `503 grant_check_unavailable`, `503 usage_unavailable` | "could not take them just now" | 10, 20, 40, then every 60 minutes |
+  | `409 replay` | once more at once with a new nonce | then as for a `503` |
+  | no answer, another status | "could not take them just now" | as for a `503` |
+
+  Every try is signed anew with a new nonce.
 - **Apart from waking.** It has its own timer, its own Orca call (15 seconds at most) and its own requests (10
   seconds each), and touches no seat, channel or cursor. A problem with it is a note in `seatlink doctor`, never a ✗.
 

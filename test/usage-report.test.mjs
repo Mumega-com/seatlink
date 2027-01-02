@@ -8,7 +8,8 @@ import path from "node:path";
 import { makeOrca } from "../lib/orca.mjs";
 import { createHostKey, publicKeyX } from "../lib/setup/hostkey.mjs";
 import { makeHealthWriter } from "../lib/health.mjs";
-import { CLOSED_FIRST_MS, CLOSED_MAX_MS, EVERY_MS, FIRST_MS, TROUBLE_MAX_MS, makeUsageReporter, postUsageReport, readingsFrom, reportText, signingFleet, windowOf } from "../lib/usage-report.mjs";
+import { userAgent } from "../lib/user-agent.mjs";
+import { CLOSED_FIRST_MS, CLOSED_MAX_MS, EVERY_MS, FIRST_MS, TROUBLE_MAX_MS, makeUsageReporter, postUsageReport, readingsFrom, reportText, signingFleet, usageWords, windowOf } from "../lib/usage-report.mjs";
 import { main as cliMain } from "../lib/setup/cli.mjs";
 import { makeTestIo } from "../lib/setup/io.mjs";
 import { bot, fakeRun, grant, seat, world } from "./fixtures/computer.mjs";
@@ -35,7 +36,7 @@ function orcaAnswer(rateLimits = {}) {
     claude: { accounts: [account], activeAccountId: ACCT, systemDefaultEmail: MAIL },
     codex: { accounts: [account], systemDefault: { email: MAIL, workspaceLabel: WORKSPACE } },
     rateLimits: {
-      claude: ok({ provider: MAIL, weekly: win(44, 10080, RESET, { resetDescription: NAME }), fableWeekly: win(8, 10080), planType: PLAN, extraUsage: { balance: PRICE }, usageMetadata: meta }),
+      claude: ok({ provider: MAIL, weekly: win(44, 10080, RESET, { resetDescription: NAME }), fableWeekly: win(8, 10080, RESET, { resetDescription: NAME }), planType: PLAN, extraUsage: { balance: PRICE }, usageMetadata: meta }),
       codex: ok({ session: win(12.5, 300), weekly: win(2, 10080), planType: PLAN, token: TOKEN, usageMetadata: meta }),
       opencodeGo: ok({ session: win(0, 300), weekly: win(0, 10080), monthly: win(1, 43200), extraUsage: { spent: PRICE } }),
       antigravity: ok({ session: win(0, 300), weekly: win(59, 10080), usageMetadata: meta, buckets: [
@@ -48,6 +49,7 @@ function orcaAnswer(rateLimits = {}) {
       [MAIL]: ok({ weekly: win(50, 10080) }),
       inactiveClaudeAccounts: [{ accountId: ACCT, rateLimits: ok({ weekly: win(70, 10080) }) }],
       claudeTarget: { runtime: NAME },
+      deepseek: ok({ prepaidBalance: PRICE, rateLimitResetCredits: { availableCount: PRICE } }),
       ...rateLimits,
     },
   };
@@ -73,7 +75,7 @@ function setup({ answer = () => json(200, { ok: true, stored: true }), orca = or
 test("readings: each window of Orca's answer becomes its pool, with the time Orca read it", async () => {
   const got = readingsFrom(await orcaSaying(orcaAnswer()).accountRateLimits(), NOW);
   assert.deepEqual(got, [
-    five("claude-week", 44), five("codex-5h", 12.5), five("codex-week", 2), five("antigravity-gemini-week", 59), five("antigravity-gemini-5h", 3),
+    five("claude-week", 44), five("claude-fable-week", 8), five("codex-5h", 12.5), five("codex-week", 2), five("antigravity-gemini-week", 59), five("antigravity-gemini-5h", 3),
     five("opencode-go-5h", 0), five("opencode-go-week", 0), five("opencode-go-month", 1),
   ]);
 });
@@ -86,13 +88,22 @@ test("readings: what is not known, not ok or not on the list is left out, never 
   for (const resetsAt of [null, undefined, 0, "soon", READ + 63 * 24 * 3_600_000]) assert.deepEqual(pools({ claude: ok({ weekly: { ...win(1, 10080), resetsAt } }) }), [], `resets at ${resetsAt}`);
   for (const used of [null, undefined, "43", -1, 101, NaN, Infinity]) assert.deepEqual(pools({ claude: ok({ weekly: win(used, 10080) }) }), [], `used ${used}`);
   assert.deepEqual(pools({ mistralVibe: ok({ weekly: win(1, 10080) }), devin: ok({ weekly: win(1, 10080) }), __proto__: ok({ weekly: win(1, 10080) }) }), [], "not on the list");
-  assert.deepEqual(pools({ claude: ok({ fableWeekly: win(8, 10080) }) }), [], "one model's own window has no pool");
+  assert.deepEqual(pools({ claude: ok({ fableWeekly: win(8, 300) }) }), [], "the model's week with another length");
+  assert.deepEqual(pools({ codex: ok({ fableWeekly: win(8, 10080) }) }), [], "the model's week is Claude's only");
+  assert.deepEqual(pools({ claude: ok({ sonnetWeekly: win(8, 10080) }) }), [], "a window nobody has named");
   assert.deepEqual(pools({ codex: ok({ session: win(1, 10080) }) }), [], "a week in the place of five hours");
   assert.deepEqual(pools({ antigravity: ok({ weekly: win(1, 10080), buckets: [{ name: "New Models", ...win(1, 10080) }] }) }), [], "an unknown bucket, and not the total in its place");
   assert.deepEqual(pools({ copilot: ok({ monthly: win(1, 43200), buckets: [{ name: "Gemini Models", ...win(1, 43200) }] }) }), [], "only Antigravity has buckets with names");
   const twice = [{ name: "Gemini Models A", ...win(1, 300) }, { name: "Gemini Models B", ...win(90, 300) }];
   assert.deepEqual(pools({ antigravity: ok({ buckets: twice }) }), [], "two numbers for one pool: neither");
   assert.deepEqual(pools(null), []);
+});
+
+test("Orca's weekly window for one Claude model is the pool claude-fable-week, by exactly that name", async () => {
+  const got = readingsFrom(await orcaSaying({ rateLimits: { claude: ok({ weekly: win(40, 10080), fableWeekly: win(7, 10080) }) } }).accountRateLimits(), NOW);
+  assert.deepEqual(got, [five("claude-week", 40), five("claude-fable-week", 7)]);
+  assert.match(reportText(got[1], NOW), /"pool":"claude-fable-week","used_percent":7,/);
+  for (const pool of ["codex-fable-week", "claude-fable-5h", "claude-fable-month", "claude-week-fable"]) assert.equal(reportText(five(pool, 7), NOW), null, pool);
 });
 
 test("window lengths", () => {
@@ -112,7 +123,7 @@ test("the report is exactly the five fields, whatever else the reading carries",
 test("the envelope: signed with the host key over the documented lines, no bearer, no redirect followed", async () => {
   const s = setup();
   await s.reporter.pass();
-  assert.equal(s.sent.length, 8);
+  assert.equal(s.sent.length, 9);
   const { url, init, body } = s.sent[0];
   assert.equal(url, "https://pot.example/api/fleet/usage");
   assert.equal(init.method, "POST");
@@ -126,7 +137,7 @@ test("the envelope: signed with the host key over the documented lines, no beare
   const lines = ["usage-report:v1", "example-tenant", HOST_ID, String(body.ts), body.nonce, crypto.createHash("sha256").update(body.payload).digest("hex")];
   const pub = crypto.createPublicKey({ key: { kty: "OKP", crv: "Ed25519", x: publicKeyX(s.keyFile) }, format: "jwk" });
   assert.ok(crypto.verify(null, Buffer.from(lines.join("\n")), pub, Buffer.from(body.sig, "base64url")));
-  assert.equal(new Set(s.sent.map((x) => x.body.nonce)).size, 8, "a nonce is used once");
+  assert.equal(new Set(s.sent.map((x) => x.body.nonce)).size, 9, "a nonce is used once");
 });
 
 test("no private field can leave: not in a request, a log line or the status file, also when things fail", async () => {
@@ -136,7 +147,7 @@ test("no private field can leave: not in a request, a log line or the status fil
 
   const good = setup();
   await good.reporter.pass();
-  assert.equal(good.sent.length, 8);
+  assert.equal(good.sent.length, 9);
   clean(everything(good), "a good round");
   for (const p of good.payloads()) {
     assert.deepEqual(Object.keys(p), ["schema", "pool", "used_percent", "resets_at", "read_at"]);
@@ -172,11 +183,40 @@ test("no private field can leave: not in a request, a log line or the status fil
   }
 });
 
+test("a request is the envelope and the five fields, and nothing else, whatever Orca says", async () => {
+  const s = setup();
+  await s.reporter.pass();
+  const readings = readingsFrom(await orcaSaying(orcaAnswer()).accountRateLimits(), NOW);
+  assert.equal(s.sent.length, readings.length);
+  for (const [i, { url, init, body }] of s.sent.entries()) {
+    const { nonce, sig } = body;
+    assert.match(nonce, /^[A-Za-z0-9_-]{32}$/);
+    assert.match(sig, /^[A-Za-z0-9_-]{86}$/);
+    // Put together again from the reading's four checked values: not one character more is in the bytes.
+    const { pool, used_percent, resets_at, read_at } = readings[i];
+    const payload = JSON.stringify({ schema: "mupot.usage.reading/v1", pool, used_percent, resets_at, read_at });
+    assert.equal(init.body, JSON.stringify({ host_agent_id: HOST_ID, ts: NOW / 1000, nonce, payload, sig }));
+    assert.equal(url, "https://pot.example/api/fleet/usage");
+    assert.deepEqual(init.headers, { "Content-Type": "application/json", "User-Agent": userAgent() });
+    assert.deepEqual(Object.keys(init).sort(), ["body", "headers", "method", "redirect", "signal"]);
+  }
+});
+
+test("an answer of Orca that is nonsense sends nothing", async () => {
+  for (const result of [null, 7, MAIL, [MAIL], {}, { rateLimits: null }, { rateLimits: MAIL }, { rateLimits: [ok({ weekly: win(1, 10080) })] }, { rateLimits: { claude: MAIL, codex: [TOKEN], gemini: { status: MAIL } } }]) {
+    const s = setup({ orca: orcaSaying(result) });
+    await s.reporter.pass();
+    assert.equal(s.sent.length, 0, JSON.stringify(result));
+    assert.ok(["orca", "nothing"].includes(s.reporter.status().state), JSON.stringify(result));
+    for (const word of PRIVATE) assert.ok(!JSON.stringify([s.log, s.reporter.status()]).includes(word), word);
+  }
+});
+
 test("accountRateLimits keeps numbers and window names only", async () => {
   const calls = [];
   const rl = await orcaSaying(orcaAnswer(), calls).accountRateLimits();
   assert.deepEqual(calls, ["account list --json"]);
-  assert.deepEqual(rl.claude, { status: "ok", updatedAt: READ, session: null, weekly: { usedPercent: 44, windowMinutes: 10080, resetsAt: RESET }, monthly: null, buckets: [] });
+  assert.deepEqual(rl.claude, { status: "ok", updatedAt: READ, session: null, weekly: { usedPercent: 44, windowMinutes: 10080, resetsAt: RESET }, fableWeekly: { usedPercent: 8, windowMinutes: 10080, resetsAt: RESET }, monthly: null, buckets: [] });
   assert.ok(!("inactiveClaudeAccounts" in rl) && !("claudeTarget" in rl));
   for (const word of [ACCT, ORG, WORKSPACE, PLAN, TOKEN, HOME, PRICE, CRED]) assert.ok(!JSON.stringify(rl).includes(word), word);
 });
@@ -249,7 +289,7 @@ test("switched off at mupot: one request, one log line, then hours of quiet; it 
   assert.equal(s.log.length, 1);
   on = true;
   assert.equal(await s.reporter.pass(), EVERY_MS);
-  assert.equal(s.sent.length, 5 + 8);
+  assert.equal(s.sent.length, 5 + 9);
   assert.equal(s.log.length, 2);
 });
 
@@ -263,7 +303,7 @@ test("no answer or a server error: backs off to an hour, says it once, and sends
     assert.deepEqual([s.sent.length, s.log.length, s.reporter.status().state], [5, 1, "trouble"]);
     down = false;
     assert.equal(await s.reporter.pass(), EVERY_MS);
-    assert.equal(s.sent.length, 5 + 8);
+    assert.equal(s.sent.length, 5 + 9);
   }
 });
 
@@ -280,8 +320,10 @@ test("a report mupot does not take is not sent again, and the other pools still 
   const s = setup({ answer: (n) => (n === 1 ? json(400, { error: "invalid_pool" }) : json(200, { ok: true, stored: true })) });
   await s.reporter.pass();
   await s.reporter.pass();
-  assert.equal(s.sent.length, 8);
+  assert.equal(s.sent.length, 9);
   assert.match(s.log[0], /claude-week \(invalid_pool\)/);
+  assert.deepEqual([s.reporter.status().state, s.reporter.status().reason], ["partly", "invalid_pool"], "not said to have them all, also a round later");
+  assert.doesNotMatch(s.log.join("\n"), /has the latest readings/);
 });
 
 test("a used nonce is tried once more with a new one", async () => {
@@ -327,16 +369,68 @@ test("the status file says how usage reports stand, and nothing of them while th
   assert.deepEqual(written[1].usage, { state: "ok", sent_at: null });
 });
 
+const look = async (extra, usage, { fleet = {} } = {}) => {
+  const w = world({ bots: [bot("Alpha")], granted: [grant("Alpha", 1)], extra, fleets: (w) => [w.managed([seat("Alpha", 1)], fleet)] });
+  const state = path.join(w.home, "state");
+  fs.mkdirSync(state, { recursive: true });
+  fs.writeFileSync(path.join(state, "service-status.json"), JSON.stringify({ at: new Date().toISOString(), seats: [], usage }));
+  const io = makeTestIo();
+  await cliMain(["doctor"], { io, home: w.home, env: { HOME: w.home }, siblingConfig: "/nonexistent/x", platform: "linux", uid: process.getuid(), hostName: "example-host", orcaCli: "/usr/bin/orca", node: "/usr/bin/node", pluginDir: path.join(import.meta.dirname, ".."), stateDir: state, run: fakeRun(w), fetchImpl: w.fetchImpl });
+  return io.text();
+};
+
+// Every answer mupot's usage door can give (mupot src/usage/routes.ts and signed-report.ts), and what
+// the sender does with it: requests of the first round, the waits of five rounds, and the words.
+const HOURS = [1, 2, 4, 6, 6].map((h) => h * CLOSED_FIRST_MS);
+const MINUTES = [10, 20, 40, 60, 60].map((m) => m * 60_000);
+const STEADY = Array(5).fill(EVERY_MS);
+const ANSWERS = [
+  ["stored", 200, { ok: true, stored: true }, { state: "ok", first: 9, waits: STEADY, says: /has the latest readings/ }],
+  ["older reading kept", 200, { ok: true, stored: false }, { state: "ok", first: 9, waits: STEADY, says: /has the latest readings/ }],
+  ["usage_gearbox_off", 404, { error: "usage_gearbox_off" }, { state: "closed", first: 1, waits: HOURS, says: /switched off there/ }],
+  ["unauthorized", 401, { error: "unauthorized", detail: "x" }, { state: "refused", first: 1, waits: HOURS, says: /signature.*clock/ }],
+  ["not_granted", 403, { error: "not_granted", detail: "x" }, { state: "refused", first: 1, waits: HOURS, says: /flight control/ }],
+  ["grant_check_unavailable", 503, { error: "grant_check_unavailable", detail: "x" }, { state: "trouble", first: 1, waits: MINUTES, says: /\(grant_check_unavailable\)/ }],
+  ["usage_unavailable", 503, { error: "usage_unavailable", detail: "x" }, { state: "trouble", first: 1, waits: MINUTES, says: /\(usage_unavailable\)/ }],
+  ["replay", 409, { error: "replay", detail: "x" }, { state: "trouble", first: 2, waits: MINUTES, says: /\(replay\)/ }],
+  ["bad_request", 400, { error: "bad_request", detail: "x" }, { state: "rejected", first: 1, waits: HOURS, says: /did not accept the form of the request \(bad_request\)/ }],
+];
+
+for (const [name, status, body, want] of ANSWERS) {
+  test(`the door answers ${name}: requests, waits, one log line and doctor's note`, async () => {
+    const s = setup({ answer: () => json(status, body) });
+    const waits = [await s.reporter.pass()];
+    assert.equal(s.sent.length, want.first);
+    for (let i = 1; i < 5; i++) waits.push(await s.reporter.pass());
+    assert.deepEqual(waits, want.waits);
+    assert.equal(s.reporter.status().state, want.state);
+    assert.equal(s.log.length, 1, s.log.join("\n"));
+    assert.match(s.log[0], want.says);
+    const doctor = await look({ usage_report: true }, s.reporter.status());
+    assert.match(doctor, want.says);
+    assert.match(doctor, /Usage reports/);
+  });
+}
+
+test("the two reports overlapped: the next round sends that reading again with a new nonce", async () => {
+  const s = setup({ answer: (n) => (n === 1 ? json(503, { error: "usage_unavailable" }) : json(200, { ok: true, stored: true })) });
+  await s.reporter.pass();
+  await s.reporter.pass();
+  assert.equal(s.sent[1].body.payload, s.sent[0].body.payload);
+  assert.notEqual(s.sent[1].body.nonce, s.sent[0].body.nonce);
+  assert.equal(s.sent.length, 1 + 9);
+});
+
+test("a request refused as a whole is not held against the reading: it is sent when the door takes it", async () => {
+  let refuse = true;
+  const s = setup({ answer: () => (refuse ? json(400, { error: "bad_request" }) : json(200, { ok: true, stored: true })) });
+  await s.reporter.pass();
+  refuse = false;
+  await s.reporter.pass();
+  assert.equal(s.sent.length, 1 + 9);
+});
+
 test("doctor: silent while off, and plain about a wrong value, the plugin, a missing key and mupot's answer", async () => {
-  const look = async (extra, usage, { fleet = {} } = {}) => {
-    const w = world({ bots: [bot("Alpha")], granted: [grant("Alpha", 1)], extra, fleets: (w) => [w.managed([seat("Alpha", 1)], fleet)] });
-    const state = path.join(w.home, "state");
-    fs.mkdirSync(state, { recursive: true });
-    fs.writeFileSync(path.join(state, "service-status.json"), JSON.stringify({ at: new Date().toISOString(), seats: [], usage }));
-    const io = makeTestIo();
-    await cliMain(["doctor"], { io, home: w.home, env: { HOME: w.home }, siblingConfig: "/nonexistent/x", platform: "linux", uid: process.getuid(), hostName: "example-host", orcaCli: "/usr/bin/orca", node: "/usr/bin/node", pluginDir: path.join(import.meta.dirname, ".."), stateDir: state, run: fakeRun(w), fetchImpl: w.fetchImpl });
-    return io.text();
-  };
   const [off, wrong, plugin, noKey, closed, fine, fresh] = await Promise.all([
     look({}), look({ usage_report: "true" }), look({ usage_report: true, serve: undefined }), look({ usage_report: true }, undefined, { fleet: { host_key_file: "/nonexistent/key.jwk" } }),
     look({ usage_report: true }, { state: "closed", reason: "usage_gearbox_off", sent_at: null }), look({ usage_report: true }, { state: "ok", sent_at: new Date(Date.now() - 300_000).toISOString() }), look({ usage_report: true }),

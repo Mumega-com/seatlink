@@ -79,6 +79,9 @@ M = [
  ("usage: closed pool list", "lib/usage-report.mjs", 'if (typeof pool !== "string" || !POOL.test(pool)) return null;', ""),
  ("usage: status must be ok", "lib/usage-report.mjs", 'if (r?.status !== "ok") continue;', "if (!r) continue;"),
  ("usage: mupot's words stay private", "lib/usage-report.mjs", "CODES.has(answer?.error) ? answer.error", "answer?.error ? answer.error"),
+ ("usage: the model's week is Claude's only", "lib/usage-report.mjs", 'if (slot === "weekly" && key === "claude")', 'if (slot === "weekly")'),
+ ("usage: a refused request is not the reading's fault", "lib/usage-report.mjs", 'ABOUT_THE_REPORT.has(reason) ? "bad" : "rejected"', '"bad"'),
+ ("usage: a refused reading stays said", "lib/usage-report.mjs", "refused ??= before?.no;", ""),
  ("usage: no key, no request", "lib/usage-report.mjs", 'if (!key) return { state: "no_host_key" };', ""),
 ]
 bad = 0

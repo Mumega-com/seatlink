@@ -16,7 +16,7 @@ newer seatlink is refused with a plain message instead of being misread.
 - **Usage reports (off by default).** With `"usage_report": true` at the top level of `fleets.json`, the
   background service tells mupot every 10 minutes how much of each AI plan on this computer is used, from
   what Orca read last. Each report has five fields: the format's name, a fixed pool name such as
-  `claude-week`, the percentage, when the window starts again and when it was read. No account, mail
+  `claude-week` or `claude-fable-week`, the percentage, when the window starts again and when it was read. No account, mail
   address, plan name, price or token is sent or logged. It is signed with the key this computer has
   already; without one nothing is sent. It needs a mupot that takes such reports (mupot #2838). Without
   the setting nothing changes.
